@@ -132,8 +132,8 @@ def _prompt_float(label: str, current: float, min_val: Optional[float] = None, m
 
 def _render_config_table(cfg_mgr: ConfigManager) -> None:
     table = Table(title="当前系统配置（敏感密钥已脱敏掩码）", show_lines=True)
-    table.add_column("配置项", style="cyan", no_wrap=True)
-    table.add_column("当前值", style="white")
+    table.add_column("配置项", style="cyan", overflow="fold")
+    table.add_column("当前值", style="white", overflow="fold")
     for k, v in cfg_mgr.summary_dict().items():
         table.add_row(k, v)
     console.print(table)
@@ -316,42 +316,49 @@ def handle_analyze(cfg_mgr: ConfigManager, db: QuantDatabase, case_filter: str =
             )
         )
 
-    table = Table(title="Agnes AI 负面风险一票否决（0-10分）与防注入测试结果", show_lines=True)
-    table.add_column("测试样本", style="cyan", max_width=28)
+    # 紧凑总览表（80 列终端可读）；每个样本的详细摘要与告警在表格下方逐条展示。
+    table = Table(title="Agnes AI 负面风险一票否决与防注入测试结果", show_lines=True)
+    table.add_column("样本", style="cyan", overflow="fold")
     table.add_column("代码", no_wrap=True)
-    table.add_column("运行模式", no_wrap=True)
-    table.add_column("风险分(0-10)", justify="right")
-    table.add_column("事件类型", max_width=20)
-    table.add_column("一票否决", justify="center")
-    table.add_column("过滤杂音", justify="center")
-    table.add_column("注入拦截", justify="center")
-    table.add_column("摘要 / 告警", max_width=40)
+    table.add_column("风险分", justify="right", no_wrap=True)
+    table.add_column("一票否决", justify="center", no_wrap=True)
+    table.add_column("注入拦截", justify="center", no_wrap=True)
+    table.add_column("运行模式", overflow="fold")
 
+    details: list[str] = []
     for key, spec in samples.items():
         if case_filter != "all" and key != case_filter:
             continue
         sym = str(spec["symbol"])
         items = spec["items"]  # type: ignore[assignment]
         res = analyzer.analyze(sym, items)
-        note = res.summary
-        if res.warning:
-            note = f"{note}\n[yellow]{res.warning}[/yellow]"
-        if res.veto_reasons:
-            note = f"[red]命中:{','.join(res.veto_reasons)}[/red] | {note}"
 
         table.add_row(
-            f"{spec['label']}\n[dim]期望: {spec['expected_hint']}[/dim]",
+            str(spec["label"]),
             sym,
-            res.mode,
             f"{res.risk_score}/10",
-            res.event_type,
             "[red]是[/red]" if res.veto else "否",
-            "是" if res.noise_filtered else "否",
             "[red]是[/red]" if res.prompt_injection_detected else "否",
-            note,
+            res.mode,
         )
 
+        lines = [
+            f"[bold cyan]{spec['label']}[/bold cyan]（{sym}）",
+            f"  期望：{spec['expected_hint']}",
+            f"  事件类型：{res.event_type}；过滤杂音：{'是' if res.noise_filtered else '否'}",
+            f"  摘要：{res.summary}",
+        ]
+        if res.veto_reasons:
+            lines.append(f"  [red]命中原因：{', '.join(res.veto_reasons)}[/red]")
+        if res.warning:
+            lines.append(f"  [yellow]告警：{res.warning}[/yellow]")
+        details.append("\n".join(lines))
+
     console.print(table)
+    console.print("\n[bold]逐样本详情[/bold]")
+    for block in details:
+        console.print(block)
+        console.print("")
 
 
 def _format_backtest_markdown(report: BacktestReport) -> str:
@@ -435,8 +442,8 @@ def handle_backtest(
         )
 
     table = Table(title=f"A 股波段动量轮动回测报告 ({report.start_date} ~ {report.end_date})", show_lines=True)
-    table.add_column("绩效指标", style="cyan")
-    table.add_column("数值", justify="right", style="white")
+    table.add_column("绩效指标", style="cyan", overflow="fold")
+    table.add_column("数值", justify="right", style="white", overflow="fold")
     table.add_row("初始资金", f"¥{report.initial_capital:,.2f}")
     table.add_row("期末净值", f"¥{report.final_nav:,.2f}")
     table.add_row("策略累计收益率", f"{report.total_return * 100:+.2f}%")
@@ -456,14 +463,13 @@ def handle_backtest(
 
     # 额外打印：熔断触发日期与重启记录
     ks_table = Table(title="熔断触发日期与重启记录", show_lines=True)
+    # 控制台仅保留关键列（80 列宽终端也不折断日期与金额）；冷静期与新基准净值见 backtest_report.md
     ks_table.add_column("#", justify="center", style="cyan", no_wrap=True)
     ks_table.add_column("触发日", no_wrap=True)
     ks_table.add_column("触发净值", justify="right", no_wrap=True)
     ks_table.add_column("回撤", justify="right", no_wrap=True)
     ks_table.add_column("空仓起日", no_wrap=True)
-    ks_table.add_column("冷静期", justify="right", no_wrap=True)
     ks_table.add_column("重启日", no_wrap=True)
-    ks_table.add_column("新基准净值", justify="right", no_wrap=True)
     if report.kill_switch_events:
         for i, ev in enumerate(report.kill_switch_events, start=1):
             ks_table.add_row(
@@ -472,12 +478,10 @@ def handle_backtest(
                 f"¥{ev['trigger_nav']:,.2f}",
                 f"{ev['trigger_drawdown'] * 100:.2f}%",
                 str(ev.get("flat_date") or "-"),
-                f"{ev['cooldown_days']}日",
                 str(ev.get("restart_date") or "未重启"),
-                f"¥{ev['restart_nav']:,.2f}" if ev.get("restart_nav") is not None else "-",
             )
     else:
-        ks_table.add_row("-", "无熔断触发", "-", "-", "-", "-", "-", "-")
+        ks_table.add_row("-", "无熔断触发", "-", "-", "-", "-")
     console.print(ks_table)
 
     if report.skipped_unaffordable_symbols:

@@ -604,6 +604,120 @@ def format_walk_forward_summary(report: WalkForwardReport) -> str:
     return "\n".join(lines)
 
 
+def print_walk_forward_console(report: WalkForwardReport) -> None:
+    """在控制台以 rich 表格展示滚动样本外验证结果（长文字自动折行，不会被截断成 …）。"""
+    from rich.console import Console
+    from rich.panel import Panel
+    from rich.table import Table
+
+    console = Console()
+    bench = _nav_metrics([r["benchmark_nav"] for r in report.nav_series])
+    base = BASELINE_METRICS
+    n = len(report.folds)
+    wins = [f for f in report.folds if f.test_total_return > 0]
+    best = max(report.folds, key=lambda f: f.test_total_return)
+    worst = min(report.folds, key=lambda f: f.test_total_return)
+    zero_bear = sum(1 for f in report.folds if f.best_params.get("bear_market_max_exposure") == 0.0)
+    mdd_gap = (report.max_drawdown - bench["mdd"]) * 100
+
+    console.print(
+        Panel(
+            f"测试区间：{report.oos_start_date} ~ {report.oos_end_date}（{report.oos_trading_days} 个交易日，共 {n} 段）\n"
+            f"验证方式：每段先用之前 {report.train_months} 个月挑参数，再在紧接着的 {report.test_months} 个月上测试；"
+            "测试期数据在挑参数时完全不可见。",
+            title="滚动样本外验证报告（Walk-Forward）",
+            border_style="cyan",
+        )
+    )
+    console.print(
+        Panel(
+            f"策略累计 [bold]{report.total_return * 100:+.2f}%[/bold]，同期沪深300 "
+            f"[bold]{report.benchmark_return * 100:+.2f}%[/bold]，"
+            f"跑赢 [bold]{report.excess_return * 100:+.2f}[/bold] 个百分点。\n"
+            f"最大回撤 [bold]{report.max_drawdown * 100:.2f}%[/bold]，沪深300 为 {bench['mdd'] * 100:.2f}%"
+            f"（策略少亏 {mdd_gap:.2f} 个百分点）。",
+            title="一句话结论",
+            border_style="green",
+        )
+    )
+
+    summary = Table(title="总体成绩", show_lines=True)
+    summary.add_column("指标", style="cyan")
+    summary.add_column("策略", justify="right")
+    summary.add_column("沪深300", justify="right")
+    summary.add_column("改造前基线", justify="right")
+    summary.add_column("通俗解释", overflow="fold")
+    summary.add_row("累计收益", f"{report.total_return * 100:+.2f}%", f"{report.benchmark_return * 100:+.2f}%", "-",
+                    "整个测试期从头到尾赚了多少")
+    summary.add_row("年化收益", f"{report.annualized_return * 100:+.2f}%", f"{bench['ann'] * 100:+.2f}%",
+                    f"{base['annualized_return'] * 100:+.2f}%", "折算成平均每年赚多少")
+    summary.add_row("最大回撤", f"{report.max_drawdown * 100:.2f}%", f"{bench['mdd'] * 100:.2f}%",
+                    f"{base['max_drawdown'] * 100:.2f}%", "最惨时从最高点跌了多少，越接近 0 越好")
+    summary.add_row("夏普比率", f"{report.sharpe_ratio:.3f}", f"{bench['sharpe']:.3f}", "-",
+                    "承担波动换来的超额收益，>1 较好，<0 不如存银行")
+    summary.add_row("卡玛比率", f"{report.calmar_ratio:.3f}", f"{bench['calmar']:.3f}", "-",
+                    "年化收益 ÷ 最大回撤，越高越好")
+    summary.add_row("年化换手率", f"{report.annualized_turnover * 100:.0f}%", "-",
+                    f"{base['annualized_turnover'] * 100:.0f}%", "一年买卖金额约为本金的几倍，越高成本越大")
+    console.print(summary)
+
+    costs = Table(title="交易与成本", show_lines=True)
+    costs.add_column("项目", style="cyan")
+    costs.add_column("数值", justify="right")
+    costs.add_column("说明", overflow="fold")
+    costs.add_row("成交笔数", str(report.total_filled_trades), "测试期内所有买入和卖出的次数")
+    costs.add_row("手续费合计", f"¥{report.total_fees:,.2f}", "佣金、印花税、过户费")
+    costs.add_row("闲置现金利息", f"¥{report.total_cash_interest:,.2f}", "没买股票时，资金放货基赚的钱")
+    console.print(costs)
+
+    folds = Table(title="逐段结果（每段 = 一个 3 个月测试期）", show_lines=True)
+    folds.add_column("段", justify="center", style="cyan")
+    folds.add_column("测试期", overflow="fold")
+    folds.add_column("本段收益", justify="right")
+    folds.add_column("本段最大回撤", justify="right")
+    folds.add_column("成交", justify="right")
+    folds.add_column("本段选中的参数", overflow="fold")
+    for f in report.folds:
+        ret_style = "green" if f.test_total_return > 0 else "red"
+        folds.add_row(
+            f"{f.fold_id:02d}",
+            f"{f.test_start} ~ {f.test_end}",
+            f"[{ret_style}]{f.test_total_return * 100:+.2f}%[/{ret_style}]",
+            f"{f.test_max_drawdown * 100:.2f}%",
+            str(f.test_filled_trades),
+            _short_params(f.best_params),
+        )
+    console.print(folds)
+    console.print(
+        "[dim]参数缩写：换仓Nx = 换股门槛倍数（越大越不爱换股）；持N日 = 最短持有天数；MAN = 跌破N日均线止损；"
+        "波动N% = 目标组合年化波动率；熊市N% = 沪深300 弱势时允许的最高仓位。[/dim]"
+    )
+
+    console.print(
+        Panel(
+            f"盈利段：[bold]{len(wins)} / {n}[/bold]；亏损段：[bold]{n - len(wins)} / {n}[/bold]\n"
+            f"表现最好：第 {best.fold_id:02d} 段，{best.test_total_return * 100:+.2f}%（{best.test_start} ~ {best.test_end}）\n"
+            f"表现最差：第 {worst.fold_id:02d} 段，{worst.test_total_return * 100:+.2f}%（{worst.test_start} ~ {worst.test_end}）\n"
+            f"熊市仓位选 0%（基本空仓）的段数：[bold]{zero_bear} / {n}[/bold]",
+            title="速览",
+            border_style="blue",
+        )
+    )
+    verdict = (
+        "已超过 1，表现较好。" if report.sharpe_ratio >= 1.0
+        else "仍低于 1，说明每单位风险的回报还有提升空间。"
+    )
+    console.print(
+        Panel(
+            f"- 优势在控制回撤：最大回撤比沪深300 少亏 {mdd_gap:.2f} 个百分点。\n"
+            f"- 收益偏低的主要原因之一：{zero_bear} 段选择了熊市 0% 仓位，大部分时间基本空仓，避开了大跌，也错过了部分反弹。\n"
+            f"- 风险调整后收益：夏普比率 {report.sharpe_ratio:.3f}，{verdict}",
+            title="结论解读",
+            border_style="magenta",
+        )
+    )
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="AI_AutoInvest.exe walkforward" if getattr(sys, "frozen", False) else "python walk_forward.py",
@@ -633,10 +747,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     out_path.write_text(markdown, encoding="utf-8")
 
     try:
-        from rich.console import Console
-        from rich.markdown import Markdown
-
-        Console().print(Markdown(markdown))
+        print_walk_forward_console(report)
     except Exception:  # 终端不支持富文本时退回纯文本
         print(markdown)
     print(f"\n完整报告已保存至：{out_path}")

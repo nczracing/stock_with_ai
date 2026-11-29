@@ -1606,6 +1606,39 @@ def test_min_entry_sharpe_conviction_blocks_weak_coinflip_entries() -> None:
     assert orders == []
 
 
+def test_trailing_profit_protection_stop_locks_gains() -> None:
+    import pandas as pd
+
+    cfg = AppConfig(initial_capital=100000.0)
+    cfg.trading.stop_loss_ma_window = 20
+    strategy = MomentumRotationStrategy(cfg)
+    dates = pd.date_range("2025-01-01", periods=70, freq="B").strftime("%Y-%m-%d").tolist()
+
+    # 持仓成本 1.00，最高冲至 1.15 (+15% >= +8%)，随后最后一日回撤至 1.09 (-5.22% <= -5%，但仍高于 MA20 与成本)
+    closes = [1.0 + i * 0.001 for i in range(62)] + [1.02, 1.05, 1.09, 1.12, 1.15, 1.14, 1.12, 1.09]
+    bars_map = {
+        "512480": pd.DataFrame({"trade_date": dates, "close": closes, "amount": [2e9] * 70}),
+    }
+    pos_held = {
+        "512480": {
+            "shares": 10000,
+            "avg_cost": 1.00,
+            "last_buy_date": dates[-8],
+            "holding_days": 8,
+        }
+    }
+    allocs, orders = strategy.generate_targets(
+        as_of_date=dates[-1],
+        bars_by_symbol=bars_map,
+        current_positions=pos_held,
+        total_equity=100000.0,
+    )
+    alloc_map = {a.symbol: a for a in allocs}
+    assert "移动止盈保护" in alloc_map["512480"].filter_reason
+    assert any(o.symbol == "512480" and o.side == "SELL" and o.forced_by_risk for o in orders)
+
+
+
 
 
 

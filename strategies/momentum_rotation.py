@@ -28,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 
 MIN_ENTRY_SHARPE_CONVICTION = 1.50
+TRAILING_PROFIT_ACTIVATE_PCT = 0.08
+TRAILING_PROFIT_DRAWDOWN_PCT = -0.05
 
 
 def _floor_lot(shares: float, lot_size: int = 100) -> int:
@@ -323,7 +325,20 @@ class MomentumRotationStrategy:
                 and avg_cost > 0
                 and pnl_pct <= risk_cfg.single_position_stop_loss_pct
             )
-            early_stop_hit = cur_shares > 0 and (cost_stop_hit or ma10_broken)
+            trailing_profit_hit = False
+            peak_since_entry = ref_price
+            peak_gain_pct = 0.0
+            drawdown_from_peak_pct = 0.0
+            if cur_shares > 0 and avg_cost > 0 and holding_days > 0 and len(closes) > 0:
+                held_window = closes[-min(len(closes), holding_days):]
+                peak_since_entry = max(ref_price, float(np.max(held_window)))
+                peak_gain_pct = peak_since_entry / avg_cost - 1.0
+                drawdown_from_peak_pct = (ref_price / peak_since_entry - 1.0) if peak_since_entry > 0 else 0.0
+                trailing_profit_hit = (
+                    peak_gain_pct >= TRAILING_PROFIT_ACTIVATE_PCT
+                    and drawdown_from_peak_pct <= TRAILING_PROFIT_DRAWDOWN_PCT
+                )
+            early_stop_hit = cur_shares > 0 and (cost_stop_hit or ma10_broken or trailing_profit_hit)
 
             is_defensive = is_defensive_symbol(sym, inst, trading_cfg)
             eff_min_hold = (
@@ -358,6 +373,9 @@ class MomentumRotationStrategy:
                     "is_defensive": is_defensive,
                     "is_hold_locked": is_hold_locked,
                     "cost_stop_hit": cost_stop_hit,
+                    "trailing_profit_hit": trailing_profit_hit,
+                    "peak_gain_pct": peak_gain_pct,
+                    "drawdown_from_peak_pct": drawdown_from_peak_pct,
                     "ma10_broken": ma10_broken,
                     "ma10": ma10,
                     "early_stop_hit": early_stop_hit,
@@ -518,6 +536,12 @@ class MomentumRotationStrategy:
             elif c["cost_stop_hit"]:
                 reason = f"硬止损触发(浮亏{c['pnl_pct']*100:.2f}%<={risk_cfg.single_position_stop_loss_pct*100:.1f}%)"
                 filter_reason = f"{sym}({inst.name})成本止损({c['pnl_pct']*100:.2f}%)"
+            elif c["trailing_profit_hit"]:
+                reason = (
+                    f"移动止盈保护(峰值+{c['peak_gain_pct']*100:.1f}%后回撤"
+                    f"{c['drawdown_from_peak_pct']*100:.2f}%<={TRAILING_PROFIT_DRAWDOWN_PCT*100:.1f}%)"
+                )
+                filter_reason = f"{sym}({inst.name})移动止盈保护(回撤{c['drawdown_from_peak_pct']*100:.2f}%)"
             elif c["ma10_broken"] and c["cur_shares"] > 0:
                 ma10_val = c["ma10"] or 0.0
                 reason = f"有效跌破{trading_cfg.stop_loss_ma_window}日均线止损(收盘{c['ref_price']:.3f}<MA{trading_cfg.stop_loss_ma_window}:{ma10_val:.3f})"

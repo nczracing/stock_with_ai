@@ -142,6 +142,9 @@ class RiskCheckReport(BaseModel):
     kill_switch_triggered: bool = False
     kill_switch_active: bool = False
     current_drawdown: float = 0.0
+    vol_scale: float = 1.0
+    max_risk_exposure: float = 1.0
+    benchmark_volatility: Optional[float] = None
 
 
 class TradeExecution(BaseModel):

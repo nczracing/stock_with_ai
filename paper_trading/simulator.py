@@ -597,6 +597,8 @@ class PaperTradingSimulator:
             peak_nav=peak_nav,
             kill_switch_already_active=kill_active,
             ma10_broken_symbols=ma10_broken_symbols,
+            benchmark_df=bench_df,
+            signal_date=target_date,
         )
         if risk_report.kill_switch_triggered:
             kill_active = True

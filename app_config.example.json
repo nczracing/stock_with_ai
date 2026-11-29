@@ -10,7 +10,11 @@
     "min_cash_buffer_pct": 0.0,
     "single_position_stop_loss_pct": -0.045,
     "max_portfolio_drawdown_pct": -0.12,
-    "kill_switch_cooldown_days": 20
+    "kill_switch_cooldown_days": 20,
+    "vol_targeting_enabled": true,
+    "vol_target_window": 20,
+    "target_benchmark_volatility": 0.2,
+    "min_vol_exposure_scale": 0.25
   },
   "trading": {
     "commission_rate": 0.00025,
@@ -22,6 +26,8 @@
     "defensive_min_holding_days": 10,
     "max_holding_days": 15,
     "rebalance_buffer_pct": 0.1,
+    "switch_cost_multiplier": 2.5,
+    "switch_eval_horizon_days": 5,
     "bear_market_max_exposure": 0.5,
     "defensive_symbols": [
       "512890"

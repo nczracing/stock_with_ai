@@ -1230,5 +1230,212 @@ def test_deduplicate_reasons_and_agnes_degrade_observability(
     assert "纯量化安全降级(API异常)" in res_api_err["brief"]
 
 
+def test_no_trade_zone_blocks_marginal_swaps_and_allows_decisive_alpha() -> None:
+    import pandas as pd
+    from strategies.momentum_rotation import (
+        estimate_roundtrip_friction_rate,
+        evaluate_switch_advantage,
+    )
+
+    cfg = AppConfig(initial_capital=100000.0)
+    cfg.trading.max_positions = 1
+    cfg.trading.switch_cost_multiplier = 2.5
+    cfg.trading.switch_eval_horizon_days = 5
+    strategy = MomentumRotationStrategy(cfg)
+
+    # 双边预估摩擦：ETF-ETF 约 0.15% (15bps), 2.5 倍阈值约 0.375%
+    rt_etf = estimate_roundtrip_friction_rate("etf", "etf", cfg.trading, 50000.0)
+    assert rt_etf == pytest.approx(0.0015, abs=1e-6)
+    rt_stock = estimate_roundtrip_friction_rate("stock", "stock", cfg.trading, 50000.0)
+    assert rt_stock > rt_etf
+
+    dates = pd.date_range("2025-01-01", periods=70, freq="B").strftime("%Y-%m-%d").tolist()
+    # 构造 512880(已持仓，稳健上行) 与 512480(微弱领跑，不足以覆盖 2.5x 双边摩擦)
+    inc_closes = [1.0 + i * 0.0030 + (0.004 if i % 2 == 0 else -0.004) for i in range(70)]
+    marginal_closes = [1.0 + i * 0.0031 + (0.004 if i % 2 == 0 else -0.004) for i in range(70)]
+    strong_closes = [1.0 + i * 0.0055 + (0.004 if i % 2 == 0 else -0.004) for i in range(70)]
+
+    cur_shares = int((50000.0 / inc_closes[-1]) // 100 * 100)
+    pos_held = {
+        "512880": {
+            "shares": cur_shares,
+            "avg_cost": inc_closes[-10],
+            "last_buy_date": dates[-10],
+            "holding_days": 10,
+        }
+    }
+
+    # 1. 微弱优势场景：换仓成本缓冲区拦截无效换手，保留 512880
+    bars_marginal = {
+        "512880": pd.DataFrame({"trade_date": dates, "close": inc_closes, "amount": [2e9] * 70}),
+        "512480": pd.DataFrame({"trade_date": dates, "close": marginal_closes, "amount": [2e9] * 70}),
+    }
+    allocs_blk, orders_blk = strategy.generate_targets(
+        as_of_date=dates[-1],
+        bars_by_symbol=bars_marginal,
+        current_positions=pos_held,
+        total_equity=100000.0,
+    )
+    alloc_blk_map = {a.symbol: a for a in allocs_blk}
+    assert alloc_blk_map["512480"].quant_score > alloc_blk_map["512880"].quant_score
+    assert alloc_blk_map["512880"].final_target_weight > 0.0
+    assert alloc_blk_map["512480"].final_target_weight == 0.0
+    assert "换仓缓冲区拦截" in alloc_blk_map["512480"].filter_reason
+    assert orders_blk == []
+
+    # 2. 显著优势场景（预期优势 > 2.5x 双边摩擦）：正常触发换仓
+    bars_strong = {
+        "512880": pd.DataFrame({"trade_date": dates, "close": inc_closes, "amount": [2e9] * 70}),
+        "512480": pd.DataFrame({"trade_date": dates, "close": strong_closes, "amount": [2e9] * 70}),
+    }
+    allocs_sw, orders_sw = strategy.generate_targets(
+        as_of_date=dates[-1],
+        bars_by_symbol=bars_strong,
+        current_positions=pos_held,
+        total_equity=100000.0,
+    )
+    alloc_sw_map = {a.symbol: a for a in allocs_sw}
+    assert alloc_sw_map["512480"].final_target_weight > 0.0
+    assert alloc_sw_map["512880"].final_target_weight == 0.0
+    assert any(o.symbol == "512880" and o.side == "SELL" for o in orders_sw)
+    assert any(o.symbol == "512480" and o.side == "BUY" for o in orders_sw)
+
+    # 3. 关闭换仓缓冲区（switch_cost_multiplier=0）时，微弱优势也会触发换仓
+    cfg_no_buf = cfg.model_copy(deep=True)
+    cfg_no_buf.trading.switch_cost_multiplier = 0.0
+    _, orders_no_buf = MomentumRotationStrategy(cfg_no_buf).generate_targets(
+        as_of_date=dates[-1],
+        bars_by_symbol=bars_marginal,
+        current_positions=pos_held,
+        total_equity=100000.0,
+    )
+    assert any(o.symbol == "512880" and o.side == "SELL" for o in orders_no_buf)
+    assert any(o.symbol == "512480" and o.side == "BUY" for o in orders_no_buf)
+
+
+def test_volatility_targeting_scales_exposure_and_preserves_cash() -> None:
+    import pandas as pd
+    from risk.risk_gateway import compute_benchmark_volatility
+
+    cfg = AppConfig(initial_capital=100000.0)
+    cfg.risk.vol_targeting_enabled = True
+    cfg.risk.vol_target_window = 20
+    cfg.risk.target_benchmark_volatility = 0.20
+    cfg.risk.min_vol_exposure_scale = 0.25
+    gateway = RiskGateway(cfg)
+
+    dates = pd.date_range("2025-01-01", periods=30, freq="B").strftime("%Y-%m-%d").tolist()
+    # 构造近期高波动市场基准（每日交替 +/-2.5%，年化波动率约 40% >> 20% 阈值）
+    prices = [4000.0]
+    for i in range(1, 30):
+        step = 0.025 if i % 2 == 0 else -0.025
+        prices.append(prices[-1] * (1.0 + step))
+    # 末日以后故意塞入极低波动数据，验证严格截断至 signal_date（防未来函数）
+    future_dates = dates + ["2025-02-12", "2025-02-13"]
+    future_prices = prices + [prices[-1], prices[-1]]
+    bench_df = pd.DataFrame({"trade_date": future_dates, "close": future_prices})
+
+    vol_20 = compute_benchmark_volatility(bench_df, as_of_date=dates[-1], window=20)
+    assert vol_20 is not None and vol_20 > 0.35
+
+    scale, max_exp, note = gateway.compute_volatility_exposure_limit(vol_20)
+    assert 0.45 <= scale <= 0.60
+    assert max_exp == pytest.approx(scale)
+    assert note is not None and "波动率目标缩仓" in note
+
+    # 1. 新开仓场景：两只满额 50% ETF 买单在高波动下按比例降仓，多余资金自动留存计息现金池
+    buy_a = ProposedOrder(
+        symbol="512480",
+        name="半导体ETF",
+        asset_type="etf",
+        sector="科技-半导体",
+        side="BUY",
+        shares=50000,
+        limit_pct=0.10,
+        ref_price=1.0,
+    )
+    buy_b = ProposedOrder(
+        symbol="512880",
+        name="证券ETF",
+        asset_type="etf",
+        sector="金融-证券",
+        side="BUY",
+        shares=50000,
+        limit_pct=0.10,
+        ref_price=1.0,
+    )
+    report_high_vol = gateway.evaluate_and_filter(
+        exec_date="2025-02-12",
+        proposed_orders=[buy_a, buy_b],
+        current_positions={},
+        latest_prices={"512480": 1.0, "512880": 1.0},
+        current_cash=100000.0,
+        peak_nav=100000.0,
+        kill_switch_already_active=False,
+        benchmark_df=bench_df,
+        signal_date=dates[-1],
+    )
+    assert report_high_vol.vol_scale == pytest.approx(scale, abs=1e-3)
+    assert report_high_vol.max_risk_exposure == pytest.approx(max_exp, abs=1e-3)
+    total_buy_value = sum(o.shares * o.ref_price for o in report_high_vol.approved_orders if o.side == "BUY")
+    assert 0.0 < total_buy_value <= 100000.0 * (max_exp + 0.01)
+    assert (100000.0 - total_buy_value) >= 100000.0 * (1.0 - max_exp - 0.01)
+    assert any("波动率目标" in r for r in report_high_vol.rejected_reasons)
+
+    # 2. 已持仓高暴露场景：波动率骤升至 40%（上限 50%）时自动对未锁定持仓减仓回笼现金
+    pos_heavy = {
+        "512480": {
+            "symbol": "512480",
+            "name": "半导体ETF",
+            "asset_type": "etf",
+            "sector": "科技-半导体",
+            "shares": 45000,
+            "avg_cost": 1.0,
+            "last_buy_date": dates[-10],
+            "holding_days": 10,
+        },
+        "512880": {
+            "symbol": "512880",
+            "name": "证券ETF",
+            "asset_type": "etf",
+            "sector": "金融-证券",
+            "shares": 45000,
+            "avg_cost": 1.0,
+            "last_buy_date": dates[-10],
+            "holding_days": 10,
+        },
+    }
+    report_trim = gateway.evaluate_and_filter(
+        exec_date="2025-02-12",
+        proposed_orders=[],
+        current_positions=pos_heavy,
+        latest_prices={"512480": 1.0, "512880": 1.0},
+        current_cash=10000.0,
+        peak_nav=100000.0,
+        kill_switch_already_active=False,
+        benchmark_volatility=0.40,
+    )
+    sell_trimmed = sum(o.shares for o in report_trim.approved_orders if o.side == "SELL")
+    assert report_trim.vol_scale == pytest.approx(0.50)
+    assert sell_trimmed > 0
+    remaining_mv = 90000.0 - sell_trimmed * 1.0
+    assert remaining_mv <= 52000.0
+
+    # 3. 低波动正常环境（12% <= 20%）：不触发缩仓，满额放行
+    report_low_vol = gateway.evaluate_and_filter(
+        exec_date="2025-02-12",
+        proposed_orders=[buy_a, buy_b],
+        current_positions={},
+        latest_prices={"512480": 1.0, "512880": 1.0},
+        current_cash=100000.0,
+        peak_nav=100000.0,
+        kill_switch_already_active=False,
+        benchmark_volatility=0.12,
+    )
+    assert report_low_vol.vol_scale == pytest.approx(1.0)
+    assert sum(o.shares for o in report_low_vol.approved_orders if o.side == "BUY") >= 99000
+
+
+
 
 

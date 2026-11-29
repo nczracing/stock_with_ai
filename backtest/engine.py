@@ -360,6 +360,8 @@ class BacktestEngine:
                     peak_nav=peak_nav,
                     kill_switch_already_active=kill_switch_active,
                     ma10_broken_symbols=ma10_broken_symbols,
+                    benchmark_df=bench_df,
+                    signal_date=trade_date,
                 )
                 if risk_report.kill_switch_triggered and not kill_switch_active:
                     kill_switch_dates.append(trade_date)

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from typing import Mapping, Optional
 
 import numpy as np
@@ -40,6 +41,64 @@ def is_defensive_symbol(
     if symbol in set(trading_cfg.defensive_symbols):
         return True
     return bool(inst is not None and inst.tier == "defensive")
+
+
+def estimate_roundtrip_friction_rate(
+    sell_asset_type: str,
+    buy_asset_type: str,
+    trading_cfg: TradingConfig,
+    position_notional: float = 50_000.0,
+) -> float:
+    """估算一次「卖出旧持仓 + 买入新标的」的双边摩擦成本比例。"""
+    notional = max(float(position_notional), 1.0)
+    slip = float(trading_cfg.slippage_bps) / 10000.0
+    sell_comm = max(float(trading_cfg.commission_rate), float(trading_cfg.min_commission) / notional)
+    buy_comm = max(float(trading_cfg.commission_rate), float(trading_cfg.min_commission) / notional)
+    sell_stamp = float(trading_cfg.stamp_duty_rate) if sell_asset_type == "stock" else 0.0
+    sell_trans = float(trading_cfg.transfer_fee_rate) if sell_asset_type == "stock" else 0.0
+    buy_trans = float(trading_cfg.transfer_fee_rate) if buy_asset_type == "stock" else 0.0
+    return (slip + sell_comm + sell_stamp + sell_trans) + (slip + buy_comm + buy_trans)
+
+
+def evaluate_switch_advantage(
+    incumbent: Mapping[str, object],
+    challenger: Mapping[str, object],
+    trading_cfg: TradingConfig,
+    total_equity: float,
+) -> tuple[bool, float, float]:
+    """判断候选标的相对当前持仓的预期动量优势是否显著覆盖换仓摩擦成本。
+
+    返回 `(should_switch, expected_advantage, required_threshold)`：
+    - `expected_advantage`: 按评估窗口折算后的预期动量收益差；
+    - `required_threshold`: `switch_cost_multiplier * roundtrip_friction`（默认 2.5 倍双边预估摩擦）。
+    """
+    inc_score = float(incumbent.get("quant_score", 0.0))  # type: ignore[arg-type]
+    chg_score = float(challenger.get("quant_score", 0.0))  # type: ignore[arg-type]
+    score_diff = chg_score - inc_score
+
+    inc_inst = incumbent["inst"]
+    chg_inst = challenger["inst"]
+    pos_notional = max(float(total_equity) / max(int(trading_cfg.max_positions), 1), 10_000.0)
+    roundtrip_cost = estimate_roundtrip_friction_rate(
+        sell_asset_type=inc_inst.asset_type,  # type: ignore[attr-defined]
+        buy_asset_type=chg_inst.asset_type,  # type: ignore[attr-defined]
+        trading_cfg=trading_cfg,
+        position_notional=pos_notional,
+    )
+    multiplier = float(trading_cfg.switch_cost_multiplier)
+    required_threshold = multiplier * roundtrip_cost
+
+    if score_diff <= 0.0:
+        return False, 0.0, required_threshold
+
+    inc_std = float(incumbent.get("daily_std_20", 0.015))  # type: ignore[arg-type]
+    chg_std = float(challenger.get("daily_std_20", 0.015))  # type: ignore[arg-type]
+    ref_std = max(0.5 * (inc_std + chg_std), 1e-4)
+    horizon_ratio = min(1.0, max(1, int(trading_cfg.switch_eval_horizon_days)) / 20.0)
+    expected_advantage = score_diff * ref_std * horizon_ratio
+    if multiplier <= 0.0:
+        return True, expected_advantage, 0.0
+    return expected_advantage > required_threshold, expected_advantage, required_threshold
 
 
 def is_effective_ma_breakdown(
@@ -293,13 +352,70 @@ class MomentumRotationStrategy:
             and (c["cur_shares"] > 0 or not c["overbought_blocked"])
         ]
         eligible.sort(key=lambda x: x["quant_score"], reverse=True)
-        selected_new = eligible[:open_slots]
+
+        # 换仓成本缓冲区（No-Trade Zone）：
+        # 当现有持仓仍处于有效上升趋势且合格时，仅在候选标的预期动量优势 > 2.5x 双边预估摩擦成本时才触发换仓
+        no_trade_blocked: dict[str, tuple[float, float, str]] = {}
+        if float(trading_cfg.switch_cost_multiplier) > 0.0 and open_slots > 0:
+            eligible_incumbents = [c for c in eligible if c["cur_shares"] > 0]
+            eligible_challengers = [c for c in eligible if c["cur_shares"] == 0]
+            selected_new = list(eligible_incumbents[:open_slots])
+            rem_slots = open_slots - len(selected_new)
+            if rem_slots > 0:
+                selected_new.extend(eligible_challengers[:rem_slots])
+                eligible_challengers = eligible_challengers[rem_slots:]
+
+            for challenger in eligible_challengers:
+                # 优先尝试替换当前入选持仓中动量最弱的旧持仓
+                held_in_selected = sorted(
+                    (x for x in selected_new if x["cur_shares"] > 0),
+                    key=lambda x: x["quant_score"],
+                )
+                if not held_in_selected:
+                    break
+                weakest_inc = held_in_selected[0]
+                if challenger["quant_score"] <= weakest_inc["quant_score"]:
+                    continue
+                should_switch, exp_adv, req_thr = evaluate_switch_advantage(
+                    weakest_inc,
+                    challenger,
+                    trading_cfg,
+                    total_equity,
+                )
+                if should_switch:
+                    idx_replace = selected_new.index(weakest_inc)
+                    selected_new[idx_replace] = challenger
+                else:
+                    no_trade_blocked[challenger["inst"].symbol] = (
+                        exp_adv,
+                        req_thr,
+                        weakest_inc["inst"].symbol,
+                    )
+        else:
+            selected_new = eligible[:open_slots]
+
         selected_symbols = {c["inst"].symbol for c in selected_new}
+
+        # 若启用基准波动率目标仓位，策略预算与风控网关对齐，避免持续生成会被风控裁剪的补仓单
+        vol_scale = 1.0
+        if risk_cfg.vol_targeting_enabled and benchmark_df is not None and not benchmark_df.empty:
+            b_sub = benchmark_df[benchmark_df["trade_date"] <= as_of_date]
+            b_closes = b_sub["close"].to_numpy(dtype=float) if not b_sub.empty else np.array([], dtype=float)
+            win = int(risk_cfg.vol_target_window)
+            if len(b_closes) >= win + 1:
+                b_rets = np.diff(b_closes[-(win + 1):]) / b_closes[-(win + 1):-1]
+                b_vol = float(np.std(b_rets, ddof=1) * math.sqrt(252.0))
+                if b_vol > risk_cfg.target_benchmark_volatility:
+                    vol_scale = max(
+                        float(risk_cfg.min_vol_exposure_scale),
+                        min(1.0, float(risk_cfg.target_benchmark_volatility) / b_vol),
+                    )
 
         full_budget = max(0.0, 1.0 - risk_cfg.min_cash_buffer_pct)
         investable_budget = (
             full_budget if is_bull else min(full_budget, trading_cfg.bear_market_max_exposure)
         )
+        investable_budget = min(investable_budget, full_budget * vol_scale)
 
         target_weights: dict[str, float] = {}
         locked_weight_sum = 0.0
@@ -325,7 +441,8 @@ class MomentumRotationStrategy:
             else:
                 final_w = base_w
 
-            cap = risk_cfg.max_single_stock_pct if c["inst"].asset_type == "stock" else risk_cfg.max_sector_etf_pct
+            base_cap = risk_cfg.max_single_stock_pct if c["inst"].asset_type == "stock" else risk_cfg.max_sector_etf_pct
+            cap = base_cap * vol_scale
             new_weights[sym] = min(cap, max(0.0, final_w))
 
         total_new_w = sum(new_weights.values())
@@ -384,6 +501,15 @@ class MomentumRotationStrategy:
                 reason = (
                     f"夏普动量入选[{regime_tag}/{tier_tag}](Score={c['quant_score']:.2f},"
                     f"20日{c['mom20']*100:+.1f}%,BIAS={c['bias_20']*100:+.1f}%{ob_note})"
+                )
+            elif sym in no_trade_blocked:
+                exp_adv, req_thr, inc_sym = no_trade_blocked[sym]
+                reason = (
+                    f"换仓成本缓冲区拦截(相对{inc_sym}预期优势{exp_adv*100:.2f}%<="
+                    f"{trading_cfg.switch_cost_multiplier:.1f}x双边摩擦{req_thr*100:.2f}%，保留原持仓)"
+                )
+                filter_reason = (
+                    f"{sym}({inst.name})换仓缓冲区拦截(优势{exp_adv*100:.2f}%<=阈值{req_thr*100:.2f}%)"
                 )
             else:
                 reason = "夏普动量排名未进入前N池"

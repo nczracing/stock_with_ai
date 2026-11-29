@@ -166,6 +166,28 @@ class RiskConfig(BaseModel):
         le=250,
         description="回测熔断清仓后强制空仓冷静交易日数（0表示永久锁定不自动重启）",
     )
+    vol_targeting_enabled: bool = Field(
+        default=True,
+        description="是否启用基于基准波动率的动态仓位缩放（Volatility Targeting）",
+    )
+    vol_target_window: int = Field(
+        default=20,
+        ge=5,
+        le=120,
+        description="市场基准已实现波动率计算窗口（交易日数）",
+    )
+    target_benchmark_volatility: float = Field(
+        default=0.20,
+        gt=0.05,
+        le=1.0,
+        description="市场基准年化波动率阈值（超过时按比例缩减总风险曝险上限，多余资金留存现金池计息）",
+    )
+    min_vol_exposure_scale: float = Field(
+        default=0.25,
+        ge=0.0,
+        le=1.0,
+        description="高波动自动降仓时的最低风险曝险比例下限",
+    )
 
 
 class TradingConfig(BaseModel):
@@ -184,6 +206,18 @@ class TradingConfig(BaseModel):
         ge=0.0,
         le=0.50,
         description="调仓死区阈值（目标仓位与当前仓位偏离超过该比例才调仓）",
+    )
+    switch_cost_multiplier: float = Field(
+        default=2.5,
+        ge=0.0,
+        le=20.0,
+        description="换仓成本缓冲区倍数（目标预期动量优势需超过双边预估摩擦成本的 N 倍才换仓）",
+    )
+    switch_eval_horizon_days: int = Field(
+        default=5,
+        ge=1,
+        le=20,
+        description="换仓预期收益优势评估窗口交易日数（默认与进攻型最短持有期一致）",
     )
     bear_market_max_exposure: float = Field(
         default=0.50,
@@ -404,6 +438,12 @@ class ConfigManager:
             ),
             "最短持有期(进攻/防御) / 调仓死区": (
                 f"{cfg.trading.min_holding_days}日 / {cfg.trading.defensive_min_holding_days}日 / {cfg.trading.rebalance_buffer_pct * 100:.0f}%"
+            ),
+            "换仓成本缓冲区": (
+                f"{cfg.trading.switch_cost_multiplier:.1f}x 双边预估摩擦成本（评估期 {cfg.trading.switch_eval_horizon_days} 日）"
+            ),
+            "波动率目标仓位": (
+                f"{'启用' if cfg.risk.vol_targeting_enabled else '关闭'}（{cfg.risk.vol_target_window}日阈值 {cfg.risk.target_benchmark_volatility * 100:.1f}%，下限 {cfg.risk.min_vol_exposure_scale * 100:.0f}%）"
             ),
             "防御标的锁定期": f"{cfg.trading.defensive_min_holding_days} 个交易日",
             "最大同时持有标的数": f"{cfg.trading.max_positions} 只",

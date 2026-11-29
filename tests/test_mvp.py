@@ -1638,6 +1638,34 @@ def test_trailing_profit_protection_stop_locks_gains() -> None:
     assert any(o.symbol == "512480" and o.side == "SELL" and o.forced_by_risk for o in orders)
 
 
+def test_conservative_dual_window_volatility_penalizes_recent_spikes() -> None:
+    import pandas as pd
+
+    cfg = AppConfig(initial_capital=100000.0)
+    strategy = MomentumRotationStrategy(cfg)
+    dates = pd.date_range("2025-01-01", periods=70, freq="B").strftime("%Y-%m-%d").tolist()
+
+    # 512880: 稳定平缓上行；512480: 前60日平稳，近10日剧烈锯齿（20日累计涨幅相近但近10日波动突增）
+    steady = [1.0 + i * 0.003 for i in range(70)]
+    spiky = [1.0 + i * 0.003 for i in range(60)] + [
+        1.18 + (i - 60) * 0.003 + (0.035 if i % 2 == 0 else -0.035) for i in range(60, 69)
+    ] + [1.207]
+    bars_map = {
+        "512880": pd.DataFrame({"trade_date": dates, "close": steady, "amount": [2e9] * 70}),
+        "512480": pd.DataFrame({"trade_date": dates, "close": spiky, "amount": [2e9] * 70}),
+    }
+    allocs, _ = strategy.generate_targets(
+        as_of_date=dates[-1],
+        bars_by_symbol=bars_map,
+        current_positions={},
+        total_equity=100000.0,
+    )
+    alloc_map = {a.symbol: a for a in allocs}
+    assert alloc_map["512880"].quant_score > alloc_map["512480"].quant_score
+    assert alloc_map["512880"].final_target_weight > alloc_map["512480"].final_target_weight
+
+
+
 
 
 

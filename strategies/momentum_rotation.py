@@ -23,6 +23,7 @@ import pandas as pd
 
 from core.config_manager import AppConfig, TradingConfig
 from core.models import AgnesAnalysisResult, Instrument, ProposedOrder, TargetAllocation
+from features.quant_factors import compute_conservative_sharpe_momentum
 
 logger = logging.getLogger(__name__)
 
@@ -288,11 +289,8 @@ class MomentumRotationStrategy:
                     max_pos_budget,
                 )
 
-            # 夏普动量：20 日区间累计收益率 / 区间日收益率标准差 + 均线趋势过滤
-            mom20 = float(closes[-1] / closes[-21] - 1.0)
-            rets_20 = np.diff(closes[-21:]) / closes[-21:-1]
-            daily_std_20 = max(float(np.std(rets_20, ddof=1)), 1e-4)
-            sharpe_momentum = mom20 / daily_std_20
+            # 夏普动量：20 日区间累计收益率 / 保守双窗口日收益率标准差 max(std_10, std_20) + 均线趋势过滤
+            mom20, daily_std_20, sharpe_momentum = compute_conservative_sharpe_momentum(closes)
 
             ma20 = float(np.mean(closes[-20:]))
             ma60 = float(np.mean(closes[-60:]))

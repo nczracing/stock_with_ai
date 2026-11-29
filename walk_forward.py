@@ -168,12 +168,13 @@ def build_walk_forward_windows(
 
 
 def default_param_grid() -> list[dict[str, Any]]:
-    """預設低自由度抗過擬合參數尋優網格（Round 4：納入技術止損均線週期 10/15/20）。"""
+    """預設低自由度抗過擬合參數尋優網格（Round 9：加入熊市總倉位上限 bear_market_max_exposure=0/0.25/0.50）。"""
     grid_spec = {
         "switch_cost_multiplier": [2.0, 3.0],
         "min_holding_days": [5, 8],
         "stop_loss_ma_window": [10, 15, 20],
         "target_benchmark_volatility": [0.18, 0.22],
+        "bear_market_max_exposure": [0.0, 0.25, 0.50],
     }
     keys = list(grid_spec.keys())
     return [dict(zip(keys, vals)) for vals in itertools.product(*(grid_spec[k] for k in keys))]

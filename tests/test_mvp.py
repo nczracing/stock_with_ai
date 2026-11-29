@@ -1569,10 +1569,16 @@ def test_apply_params_to_config_isolates_stop_loss_ma_window() -> None:
     assert base.trading.stop_loss_ma_window == 10
     grid = default_param_grid()
     assert any(p.get("stop_loss_ma_window") == 20 for p in grid)
-    mutated = apply_params_to_config(base, {"stop_loss_ma_window": 20, "min_holding_days": 8})
+    assert any(p.get("bear_market_max_exposure") == 0.0 for p in grid)
+    mutated = apply_params_to_config(
+        base,
+        {"stop_loss_ma_window": 20, "min_holding_days": 8, "bear_market_max_exposure": 0.25},
+    )
     assert mutated.trading.stop_loss_ma_window == 20
     assert mutated.trading.min_holding_days == 8
+    assert mutated.trading.bear_market_max_exposure == 0.25
     assert base.trading.stop_loss_ma_window == 10
+    assert base.trading.bear_market_max_exposure == 0.50
 
 
 def test_min_entry_sharpe_conviction_blocks_weak_coinflip_entries() -> None:

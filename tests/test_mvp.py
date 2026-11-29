@@ -1687,7 +1687,59 @@ def test_cli_walkforward_subcommand_passes_args_through(monkeypatch: pytest.Monk
     assert "walkforward" in cli_main.build_parser().format_help()
 
 
+def test_walk_forward_report_is_readable_chinese_markdown() -> None:
+    from walk_forward import WalkForwardFoldResult, WalkForwardReport, format_walk_forward_summary
+
+    params = {
+        "switch_cost_multiplier": 4.0,
+        "min_holding_days": 5,
+        "stop_loss_ma_window": 15,
+        "target_benchmark_volatility": 0.22,
+        "bear_market_max_exposure": 0.0,
+    }
+    folds = [
+        WalkForwardFoldResult(
+            fold_id=1, train_start="2021-01-01", train_end="2021-12-31",
+            test_start="2022-01-01", test_end="2022-03-31", best_params=params,
+            train_score=0.1, train_annualized_return=0.1, train_max_drawdown=-0.05, train_sharpe=0.5,
+            test_trading_days=58, test_start_nav=100000.0, test_end_nav=99500.0,
+            test_total_return=-0.005, test_max_drawdown=-0.02, test_filled_trades=7,
+            test_fees=50.0, test_traded_notional=20000.0, test_cash_interest=10.0,
+        ),
+        WalkForwardFoldResult(
+            fold_id=2, train_start="2021-04-01", train_end="2022-03-31",
+            test_start="2022-04-01", test_end="2022-06-30", best_params=params,
+            train_score=0.2, train_annualized_return=0.2, train_max_drawdown=-0.04, train_sharpe=0.8,
+            test_trading_days=59, test_start_nav=99500.0, test_end_nav=105000.0,
+            test_total_return=0.0553, test_max_drawdown=-0.01, test_filled_trades=9,
+            test_fees=60.0, test_traded_notional=30000.0, test_cash_interest=12.0,
+        ),
+    ]
+    nav_series = [
+        {"trade_date": f"2022-01-{d:02d}", "nav": 100000.0 + d, "benchmark_nav": 100000.0 - d * 10}
+        for d in range(1, 21)
+    ]
+    report = WalkForwardReport(
+        start_date="2021-01-01", end_date="2022-06-30", oos_start_date="2022-01-01", oos_end_date="2022-06-30",
+        oos_trading_days=117, train_months=12, test_months=3, initial_capital=100000.0,
+        final_nav=105000.0, total_return=0.05, annualized_return=0.1, max_drawdown=-0.02,
+        annualized_volatility=0.1, sharpe_ratio=0.5, calmar_ratio=5.0, annualized_turnover=19.0,
+        cumulative_turnover=9.5, benchmark_return=-0.03, benchmark_annualized_return=-0.05,
+        excess_return=0.08, total_filled_trades=16, total_fees=110.0, total_cash_interest=22.0,
+        folds=folds, nav_series=nav_series,
+    )
+    text = format_walk_forward_summary(report)
+    assert text.startswith("# 滚动样本外验证报告")
+    assert "一句话结论" in text and "逐段结果" in text and "指标怎么读" in text
+    assert "| 01 | 2022-01-01 ~ 2022-03-31 | -0.50% |" in text
+    assert "换仓4x·持5日·MA15·波动22%·熊市0%" in text
+    assert "盈利段：**1 / 2**" in text
+    assert "熊市仓位选 0%（基本空仓）的段数：**2 / 2**" in text
+
+
 def test_volatility_floor_shrinkage_prevents_ultra_low_vol_score_inflation() -> None:
+
+
     import pandas as pd
 
     cfg = AppConfig(initial_capital=100000.0)

@@ -26,7 +26,7 @@ import numpy as np
 import pandas as pd
 
 from backtest.engine import BacktestEngine, BacktestReport
-from core.config_manager import BENCHMARK_SYMBOL, AppConfig, ConfigManager
+from core.config_manager import BENCHMARK_SYMBOL, REPORTS_DIR, AppConfig, ConfigManager
 from core.database import QuantDatabase
 
 
@@ -484,52 +484,162 @@ class WalkForwardValidator:
         )
 
 
+def _nav_metrics(nav_values: list[float]) -> dict[str, float]:
+    """由日净值序列计算年化收益、最大回撤、夏普、卡玛（口径与策略报告一致）。"""
+    arr = np.asarray(nav_values, dtype=float)
+    if len(arr) < 2 or arr[0] <= 0:
+        return {"ann": 0.0, "mdd": 0.0, "sharpe": 0.0, "calmar": 0.0}
+    total = arr[-1] / arr[0] - 1.0
+    years = max(len(arr) / 252.0, 1.0 / 252.0)
+    ann = (1.0 + total) ** (1.0 / years) - 1.0 if (1.0 + total) > 0 else -1.0
+    peak = np.maximum.accumulate(arr)
+    mdd = float(np.min((arr - peak) / peak))
+    rets = np.diff(arr) / arr[:-1]
+    vol = float(np.std(rets, ddof=1) * math.sqrt(252.0)) if len(rets) > 1 else 0.0
+    sharpe = (ann - 0.02) / vol if vol > 1e-8 else 0.0
+    calmar = ann / abs(mdd) if mdd < -1e-8 else 0.0
+    return {"ann": ann, "mdd": mdd, "sharpe": sharpe, "calmar": calmar}
+
+
+def _short_params(p: dict[str, Any]) -> str:
+    """把一组参数压缩成一行可读短语，例如：换仓2x·持5日·MA15·波动22%·熊市0%。"""
+    return (
+        f"换仓{p['switch_cost_multiplier']:g}x·持{p['min_holding_days']}日·"
+        f"MA{p['stop_loss_ma_window']}·波动{p['target_benchmark_volatility'] * 100:.0f}%·"
+        f"熊市{p['bear_market_max_exposure'] * 100:.0f}%"
+    )
+
+
 def format_walk_forward_summary(report: WalkForwardReport) -> str:
-    """格式化輸出滾動樣本外驗證摘要。"""
-    lines = [
-        f"=== Walk-Forward Out-of-Sample Validation ({report.oos_start_date} ~ {report.oos_end_date}, {report.oos_trading_days} days, {len(report.folds)} folds) ===",
-        f"Window Scheme       : {report.train_months}M Train / {report.test_months}M OOS Test",
-        f"Initial -> Final NAV: CNY {report.initial_capital:,.2f} -> CNY {report.final_nav:,.2f}",
-        f"OOS Total Return    : {report.total_return * 100:+.2f}% (CSI 300: {report.benchmark_return * 100:+.2f}%, Alpha: {report.excess_return * 100:+.2f}%)",
-        f"OOS Annualized Ret  : {report.annualized_return * 100:+.2f}% (Baseline: {BASELINE_METRICS['annualized_return'] * 100:+.2f}%)",
-        f"OOS Max Drawdown    : {report.max_drawdown * 100:.2f}% (Baseline: {BASELINE_METRICS['max_drawdown'] * 100:.2f}%)",
-        f"OOS Sharpe (Rf=2%)  : {report.sharpe_ratio:.3f}",
-        f"OOS Calmar Ratio    : {report.calmar_ratio:.3f}",
-        f"OOS Ann. Turnover   : {report.annualized_turnover * 100:.1f}% (Baseline: {BASELINE_METRICS['annualized_turnover'] * 100:.1f}%, Cum. Turnover: {report.cumulative_turnover * 100:.1f}%)",
-        f"Trades / Fees / Int : {report.total_filled_trades} trades | Fees CNY {report.total_fees:,.2f} | Cash Int CNY {report.total_cash_interest:,.2f}",
+    """生成中文 Markdown 版滾動樣本外驗證報告（同時用於控制台展示與保存到 reports/）。"""
+    bench = _nav_metrics([r["benchmark_nav"] for r in report.nav_series])
+    base = BASELINE_METRICS
+    n = len(report.folds)
+    wins = [f for f in report.folds if f.test_total_return > 0]
+    best = max(report.folds, key=lambda f: f.test_total_return)
+    worst = min(report.folds, key=lambda f: f.test_total_return)
+    zero_bear = sum(1 for f in report.folds if f.best_params.get("bear_market_max_exposure") == 0.0)
+    total_pct = report.total_return * 100
+    bench_total_pct = report.benchmark_return * 100
+    mdd_gap = (report.max_drawdown - bench["mdd"]) * 100
+
+    lines: list[str] = [
+        "# 滚动样本外验证报告（Walk-Forward）",
         "",
-        "Per-Fold OOS Breakdown:",
+        f"- **测试区间**：{report.oos_start_date} ~ {report.oos_end_date}（{report.oos_trading_days} 个交易日，共 {n} 段）",
+        f"- **验证方式**：每段先用之前 {report.train_months} 个月的数据挑选参数，再用紧接着的 {report.test_months} 个月测试。"
+        "测试期的数据在挑参数时完全不可见，所以结果不是事后拟合出来的。",
+        f"- **资金假设**：初始 ¥{report.initial_capital:,.0f}；按 A 股规则计算 T+1、整手、涨跌停、佣金、印花税、过户费与滑点；"
+        "闲置现金按 1.6% 年化计息。",
+        "",
+        "## 一、一句话结论",
+        "",
+        f"策略累计 **{total_pct:+.2f}%**，同期沪深300 **{bench_total_pct:+.2f}%**，"
+        f"**跑赢 {report.excess_return * 100:+.2f} 个百分点**。"
+        f"最大回撤 **{report.max_drawdown * 100:.2f}%**，沪深300 为 **{bench['mdd'] * 100:.2f}%**。",
+        "",
+        "## 二、总体成绩",
+        "",
+        "| 指标 | 策略 | 沪深300 | 改造前基线 | 通俗解释 |",
+        "| :--- | ---: | ---: | ---: | :--- |",
+        f"| 累计收益 | {total_pct:+.2f}% | {bench_total_pct:+.2f}% | - | 整个测试期从头到尾赚了多少 |",
+        f"| 年化收益 | {report.annualized_return * 100:+.2f}% | {bench['ann'] * 100:+.2f}% | {base['annualized_return'] * 100:+.2f}% | 折算成平均每年赚多少 |",
+        f"| 最大回撤 | {report.max_drawdown * 100:.2f}% | {bench['mdd'] * 100:.2f}% | {base['max_drawdown'] * 100:.2f}% | 最惨时从最高点跌了多少，越接近 0 越好 |",
+        f"| 夏普比率 | {report.sharpe_ratio:.3f} | {bench['sharpe']:.3f} | - | 承担波动换来的超额收益，>1 较好，<0 不如存银行 |",
+        f"| 卡玛比率 | {report.calmar_ratio:.3f} | {bench['calmar']:.3f} | - | 年化收益 ÷ 最大回撤，越高越好 |",
+        f"| 年化换手率 | {report.annualized_turnover * 100:.0f}% | - | {base['annualized_turnover'] * 100:.0f}% | 一年买卖金额约为本金的几倍，越高成本越大 |",
+        "",
+        "## 三、交易与成本",
+        "",
+        "| 项目 | 数值 | 说明 |",
+        "| :--- | ---: | :--- |",
+        f"| 成交笔数 | {report.total_filled_trades} | 测试期内所有买入和卖出的次数 |",
+        f"| 手续费合计 | ¥{report.total_fees:,.2f} | 佣金、印花税、过户费 |",
+        f"| 闲置现金利息 | ¥{report.total_cash_interest:,.2f} | 没买股票时，资金放货基赚的钱 |",
+        "",
+        "## 四、逐段结果（每段 = 一个 3 个月测试期）",
+        "",
+        "| 段 | 测试期 | 本段收益 | 本段最大回撤 | 成交 | 本段选中的参数 |",
+        "| :---: | :--- | ---: | ---: | ---: | :--- |",
     ]
     for f in report.folds:
         lines.append(
-            f"  Fold {f.fold_id:02d} | Train {f.train_start}..{f.train_end} | Test {f.test_start}..{f.test_end} ({f.test_trading_days}d) "
-            f"| Ret {f.test_total_return * 100:+.2f}% | DD {f.test_max_drawdown * 100:.2f}% | Params={f.best_params}"
+            f"| {f.fold_id:02d} | {f.test_start} ~ {f.test_end} | {f.test_total_return * 100:+.2f}% | "
+            f"{f.test_max_drawdown * 100:.2f}% | {f.test_filled_trades} | {_short_params(f.best_params)} |"
         )
+    lines += [
+        "",
+        "**参数缩写说明**：",
+        "",
+        "- **换仓Nx**：换股门槛倍数，越大越不爱换股（2x 或 4x）。",
+        "- **持N日**：买入后至少持有的天数（5 或 8 天）。",
+        "- **MAN**：跌破 N 日均线就止损（MA10 / MA15 / MA20）。",
+        "- **波动N%**：目标组合年化波动率，越小仓位越轻（18% 或 22%）。",
+        "- **熊市N%**：沪深300 跌破 60 日均线（弱势）时，允许持有的最高仓位（0% / 25% / 50%）。",
+        "",
+        "## 五、速览",
+        "",
+        f"- 盈利段：**{len(wins)} / {n}**；亏损段：**{n - len(wins)} / {n}**。",
+        f"- 表现最好：第 {best.fold_id:02d} 段，{best.test_total_return * 100:+.2f}%（{best.test_start} ~ {best.test_end}）。",
+        f"- 表现最差：第 {worst.fold_id:02d} 段，{worst.test_total_return * 100:+.2f}%（{worst.test_start} ~ {worst.test_end}）。",
+        f"- 熊市仓位选 0%（基本空仓）的段数：**{zero_bear} / {n}**。",
+        "",
+        "## 六、指标怎么读",
+        "",
+        "- **累计收益**：整个测试期的总收益。",
+        "- **年化收益**：折算成每年平均收益，方便和存款、指数比较。",
+        "- **最大回撤**：从最高点跌下来最深的一次。-13% 表示最惨时资产缩水 13%，越接近 0 越安全。",
+        "- **夏普比率**：每承担 1 单位波动换来的超额收益（已扣除 2% 无风险利率）。大于 1 通常算好，小于 0 说明还不如存银行。",
+        "- **卡玛比率**：年化收益 ÷ 最大回撤。同时考虑赚钱能力和抗跌能力，越高越好。",
+        "- **年化换手率**：一年买卖的总金额是本金的多少倍。数字越高，手续费和滑点吃掉的利润越多。",
+        "",
+        "## 七、结论解读",
+        "",
+        f"- **优势在控制回撤**：策略最大回撤比沪深300 少亏 **{mdd_gap:.2f} 个百分点**。",
+        f"- **收益偏低的主要原因之一**：{zero_bear} 段选择了熊市 0% 仓位，大部分时间基本空仓等待。这样能避开大跌，但也错过了一部分反弹。",
+        f"- **风险调整后收益**：夏普比率为 {report.sharpe_ratio:.3f}，"
+        + ("已超过 1，表现较好。" if report.sharpe_ratio >= 1.0 else "仍低于 1，说明每单位风险的回报还有提升空间。"),
+        "",
+    ]
     return "\n".join(lines)
 
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         prog="AI_AutoInvest.exe walkforward" if getattr(sys, "frozen", False) else "python walk_forward.py",
-        description="Run 2021-2026 Walk-Forward Out-of-Sample Validation",
+        description="运行 2021-2026 滚动样本外验证（Walk-Forward），输出中文报告。",
     )
-    parser.add_argument("--start", default="2021-01-01", help="Overall start date YYYY-MM-DD")
-    parser.add_argument("--end", default="2026-11-27", help="Overall end date YYYY-MM-DD")
-    parser.add_argument("--train-months", type=int, default=12, help="Training window length in months")
-    parser.add_argument("--test-months", type=int, default=3, help="OOS test window length in months")
+    parser.add_argument("--start", default="2021-01-01", help="整体起始日期 YYYY-MM-DD")
+    parser.add_argument("--end", default="2026-11-27", help="整体结束日期 YYYY-MM-DD")
+    parser.add_argument("--train-months", type=int, default=12, help="训练窗口长度（月）")
+    parser.add_argument("--test-months", type=int, default=3, help="样本外测试窗口长度（月）")
     args = parser.parse_args(argv)
 
     cfg_mgr = ConfigManager()
     cfg_mgr.load()
     db = QuantDatabase()
     validator = WalkForwardValidator(cfg_mgr, db)
+    print("正在运行滚动样本外验证，约需 3–5 分钟，请耐心等待……")
     report = validator.run(
         start_date=args.start,
         end_date=args.end,
         train_months=args.train_months,
         test_months=args.test_months,
     )
-    print(format_walk_forward_summary(report))
+
+    markdown = format_walk_forward_summary(report)
+    out_path = REPORTS_DIR / "walk_forward_report.md"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(markdown, encoding="utf-8")
+
+    try:
+        from rich.console import Console
+        from rich.markdown import Markdown
+
+        Console().print(Markdown(markdown))
+    except Exception:  # 终端不支持富文本时退回纯文本
+        print(markdown)
+    print(f"\n完整报告已保存至：{out_path}")
     return 0
 
 

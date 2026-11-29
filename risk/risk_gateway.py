@@ -30,7 +30,12 @@ def compute_benchmark_volatility(
     """计算市场基准指数截至 as_of_date 的近期年化已实现波动率（严格防未来函数）。"""
     if benchmark_df is None or benchmark_df.empty or window < 2:
         return None
-    sub = benchmark_df[benchmark_df["trade_date"] <= as_of_date]
+    col = benchmark_df["trade_date"]
+    if col.is_monotonic_increasing:
+        end_idx = int(col.searchsorted(as_of_date, side="right"))
+        sub = benchmark_df.iloc[:end_idx]
+    else:
+        sub = benchmark_df[col <= as_of_date]
     if len(sub) < window + 1:
         return None
     closes = sub["close"].to_numpy(dtype=float)[-(window + 1) :]

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import math
+from bisect import bisect_right
 from typing import Mapping, Optional
 
 import numpy as np
@@ -122,9 +123,21 @@ def is_effective_ma_breakdown(
     return broken, latest_ma
 
 
+def _slice_df_until(df: pd.DataFrame, as_of_date: str) -> pd.DataFrame:
+    """严格截断 DataFrame 至 `trade_date <= as_of_date`（有序序列走 O(log N) 二分切片）。"""
+    if df.empty:
+        return df
+    col = df["trade_date"]
+    if col.is_monotonic_increasing:
+        end_idx = int(col.searchsorted(as_of_date, side="right"))
+        return df.iloc[:end_idx]
+    return df[col <= as_of_date]
+
+
 def evaluate_benchmark_regime(
     benchmark_df: Optional[pd.DataFrame],
     as_of_date: str,
+    prepared_bench: Optional[tuple[list[str], np.ndarray]] = None,
 ) -> dict[str, object]:
     """基于沪深300（000300）截至 as_of_date 的日线数据判断牛熊环境（防未来函数）。
 
@@ -132,7 +145,36 @@ def evaluate_benchmark_regime(
     - `above_ma20` / `above_ma60`: 分别指示收盘价是否站上 MA20 / MA60；
     - `restart_trend_ok`: 满足站上 MA20 或 MA60（用于熔断冷静期满后的重启前置过滤）。
     """
-    if benchmark_df is None or benchmark_df.empty:
+    if prepared_bench is not None:
+        b_dates, b_closes = prepared_bench
+        end_idx = bisect_right(b_dates, as_of_date)
+        closes = b_closes[:end_idx]
+    else:
+        if benchmark_df is None or benchmark_df.empty:
+            return {
+                "close": None,
+                "ma20": None,
+                "ma60": None,
+                "above_ma20": True,
+                "above_ma60": True,
+                "is_bull": True,
+                "restart_trend_ok": True,
+            }
+
+        df = _slice_df_until(benchmark_df, as_of_date)
+        if df.empty:
+            return {
+                "close": None,
+                "ma20": None,
+                "ma60": None,
+                "above_ma20": True,
+                "above_ma60": True,
+                "is_bull": True,
+                "restart_trend_ok": True,
+            }
+        closes = df["close"].to_numpy(dtype=float)
+
+    if len(closes) == 0:
         return {
             "close": None,
             "ma20": None,
@@ -143,19 +185,6 @@ def evaluate_benchmark_regime(
             "restart_trend_ok": True,
         }
 
-    df = benchmark_df[benchmark_df["trade_date"] <= as_of_date]
-    if df.empty:
-        return {
-            "close": None,
-            "ma20": None,
-            "ma60": None,
-            "above_ma20": True,
-            "above_ma60": True,
-            "is_bull": True,
-            "restart_trend_ok": True,
-        }
-
-    closes = df["close"].to_numpy(dtype=float)
     close = float(closes[-1])
     ma20 = float(np.mean(closes[-20:])) if len(closes) >= 20 else None
     ma60 = float(np.mean(closes[-60:])) if len(closes) >= 60 else None
@@ -188,6 +217,8 @@ class MomentumRotationStrategy:
         total_equity: float,
         ai_results: Optional[Mapping[str, AgnesAnalysisResult]] = None,
         benchmark_df: Optional[pd.DataFrame] = None,
+        prepared_series: Optional[Mapping[str, tuple[list[str], np.ndarray, np.ndarray]]] = None,
+        prepared_bench: Optional[tuple[list[str], np.ndarray]] = None,
     ) -> tuple[list[TargetAllocation], list[ProposedOrder]]:
         """基于 T 日及之前数据生成 T+1 日待执行调仓意图。"""
         trading_cfg = self.config.trading
@@ -197,7 +228,7 @@ class MomentumRotationStrategy:
             inst.symbol: inst for inst in self.config.universe if inst.enabled
         }
 
-        regime = evaluate_benchmark_regime(benchmark_df, as_of_date)
+        regime = evaluate_benchmark_regime(benchmark_df, as_of_date, prepared_bench=prepared_bench)
         is_bull = bool(regime["is_bull"])
         bear_defensive_set = set(trading_cfg.defensive_symbols)
 
@@ -205,17 +236,25 @@ class MomentumRotationStrategy:
         latest_prices: dict[str, float] = {}
 
         for sym, inst in enabled_instruments.items():
-            raw_df = bars_by_symbol.get(sym)
-            if raw_df is None or raw_df.empty:
-                continue
+            if prepared_series is not None and sym in prepared_series:
+                s_dates, s_closes, s_amounts = prepared_series[sym]
+                end_idx = bisect_right(s_dates, as_of_date)
+                if end_idx < 62:
+                    continue
+                closes = s_closes[:end_idx]
+                amounts = s_amounts[:end_idx]
+            else:
+                raw_df = bars_by_symbol.get(sym)
+                if raw_df is None or raw_df.empty:
+                    continue
 
-            # 严格截断至 as_of_date，杜绝任何未来函数泄漏
-            df = raw_df[raw_df["trade_date"] <= as_of_date]
-            if len(df) < 62:
-                continue
+                # 严格截断至 as_of_date，杜绝任何未来函数泄漏
+                df = _slice_df_until(raw_df, as_of_date)
+                if len(df) < 62:
+                    continue
 
-            closes = df["close"].to_numpy(dtype=float)
-            amounts = df["amount"].to_numpy(dtype=float)
+                closes = df["close"].to_numpy(dtype=float)
+                amounts = df["amount"].to_numpy(dtype=float)
             ref_price = float(closes[-1])
             latest_prices[sym] = ref_price
             if ref_price <= 0:
@@ -398,9 +437,14 @@ class MomentumRotationStrategy:
 
         # 若启用基准波动率目标仓位，策略预算与风控网关对齐，避免持续生成会被风控裁剪的补仓单
         vol_scale = 1.0
-        if risk_cfg.vol_targeting_enabled and benchmark_df is not None and not benchmark_df.empty:
-            b_sub = benchmark_df[benchmark_df["trade_date"] <= as_of_date]
-            b_closes = b_sub["close"].to_numpy(dtype=float) if not b_sub.empty else np.array([], dtype=float)
+        if risk_cfg.vol_targeting_enabled:
+            b_closes = np.array([], dtype=float)
+            if prepared_bench is not None:
+                b_dates, b_all_closes = prepared_bench
+                b_closes = b_all_closes[: bisect_right(b_dates, as_of_date)]
+            elif benchmark_df is not None and not benchmark_df.empty:
+                b_sub = _slice_df_until(benchmark_df, as_of_date)
+                b_closes = b_sub["close"].to_numpy(dtype=float) if not b_sub.empty else np.array([], dtype=float)
             win = int(risk_cfg.vol_target_window)
             if len(b_closes) >= win + 1:
                 b_rets = np.diff(b_closes[-(win + 1):]) / b_closes[-(win + 1):-1]
@@ -561,16 +605,26 @@ class MomentumRotationStrategy:
                 avg_cost = float(pos.get("avg_cost", 0.0))
                 if avg_cost > 0 and (ref_price / avg_cost - 1.0) <= risk_cfg.single_position_stop_loss_pct:
                     early_stop_hit = True
-                raw_df = bars_by_symbol.get(sym)
-                if raw_df is not None and not raw_df.empty:
-                    sub_df = raw_df[raw_df["trade_date"] <= as_of_date]
+                if sym in prepared_series if prepared_series is not None else False:
+                    s_dates, s_closes, _ = prepared_series[sym]  # type: ignore[index]
                     ma_broken, _ = is_effective_ma_breakdown(
-                        sub_df["close"].to_numpy(dtype=float),
+                        s_closes[: bisect_right(s_dates, as_of_date)],
                         ma_window=trading_cfg.stop_loss_ma_window,
                         confirm_days=trading_cfg.stop_loss_ma_confirm_days,
                     )
                     if ma_broken:
                         early_stop_hit = True
+                else:
+                    raw_df = bars_by_symbol.get(sym)
+                    if raw_df is not None and not raw_df.empty:
+                        sub_df = _slice_df_until(raw_df, as_of_date)
+                        ma_broken, _ = is_effective_ma_breakdown(
+                            sub_df["close"].to_numpy(dtype=float),
+                            ma_window=trading_cfg.stop_loss_ma_window,
+                            confirm_days=trading_cfg.stop_loss_ma_confirm_days,
+                        )
+                        if broken := ma_broken:
+                            early_stop_hit = True
 
             if early_stop_hit or vetoed:
                 forced_exit_symbols.add(sym)

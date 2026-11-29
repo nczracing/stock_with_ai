@@ -1436,6 +1436,133 @@ def test_volatility_targeting_scales_exposure_and_preserves_cash() -> None:
     assert sum(o.shares for o in report_low_vol.approved_orders if o.side == "BUY") >= 99000
 
 
+def test_walk_forward_windows_zero_lookahead_and_continuity(tmp_path: Path) -> None:
+    import math
+    import pandas as pd
+    from walk_forward import WalkForwardValidator, build_walk_forward_windows
+
+    cfg_mgr = ConfigManager(tmp_path / "app_config.json")
+    cfg = cfg_mgr.load()
+    db = QuantDatabase(tmp_path / "wf.db")
+
+    # 构造 420 个交易日（约 19 个月），足以产生 2 个 12M 训练 + 3M 样本外测试窗口
+    dates = pd.date_range("2024-01-02", periods=420, freq="B").strftime("%Y-%m-%d").tolist()
+    symbols = [inst.symbol for inst in cfg.universe if inst.enabled]
+    all_bars: list[DailyBar] = []
+    for i, dt in enumerate(dates):
+        bench_px = 3600.0 + i * 0.8 + 40.0 * math.sin(i / 11.0)
+        all_bars.append(
+            DailyBar(
+                symbol="000300",
+                trade_date=dt,
+                open=bench_px * 0.999,
+                high=bench_px * 1.01,
+                low=bench_px * 0.99,
+                close=bench_px,
+                volume=1_000_000.0,
+                amount=500_000_000.0,
+                is_synthetic=False,
+            )
+        )
+        for j, sym in enumerate(symbols):
+            phase = (j + 1) * 0.7
+            px = 2.0 + 0.002 * i + 0.15 * math.sin(i / (7.0 + j) + phase)
+            all_bars.append(
+                DailyBar(
+                    symbol=sym,
+                    trade_date=dt,
+                    open=px * 0.998,
+                    high=px * 1.015,
+                    low=px * 0.985,
+                    close=px,
+                    volume=500_000.0,
+                    amount=300_000_000.0,
+                    is_synthetic=False,
+                )
+            )
+    db.upsert_daily_bars(all_bars)
+
+    windows = build_walk_forward_windows(
+        start_date=dates[0],
+        end_date=dates[-1],
+        available_dates=dates,
+        train_months=12,
+        test_months=3,
+    )
+    assert len(windows) >= 2
+    for idx, w in enumerate(windows):
+        assert w.train_end < w.test_start
+        assert w.test_start <= w.test_end
+        if idx > 0:
+            assert windows[idx - 1].test_end < w.test_start
+
+    validator = WalkForwardValidator(cfg_mgr, db)
+    grid = [
+        {"switch_cost_multiplier": 1.5, "min_holding_days": 3, "target_benchmark_volatility": 0.20},
+        {"switch_cost_multiplier": 3.5, "min_holding_days": 8, "target_benchmark_volatility": 0.18},
+    ]
+    rep1 = validator.run(
+        start_date=dates[0],
+        end_date=dates[-1],
+        train_months=12,
+        test_months=3,
+        param_grid=grid,
+        continuous_portfolio=True,
+    )
+    assert len(rep1.folds) == len(windows)
+
+    # 1. 验证连续仓位无缝拼接（单组参数下，多折 OOS 应与整段 OOS 回测完全一致）
+    fixed_param = [{"switch_cost_multiplier": 2.5, "min_holding_days": 5, "target_benchmark_volatility": 0.20}]
+    wf_fixed = validator.run(
+        start_date=dates[0],
+        end_date=dates[-1],
+        train_months=12,
+        test_months=3,
+        param_grid=fixed_param,
+        continuous_portfolio=True,
+    )
+    single_rep = BacktestEngine(cfg_mgr, db).run(
+        start_date=wf_fixed.oos_start_date,
+        end_date=wf_fixed.oos_end_date,
+        min_window_dates=10,
+    )
+    assert wf_fixed.final_nav == pytest.approx(single_rep.final_nav, abs=0.05)
+    assert wf_fixed.total_filled_trades == single_rep.total_filled_trades
+    assert wf_fixed.max_drawdown == pytest.approx(single_rep.max_drawdown, abs=1e-4)
+
+    # 2. 防未来函数泄漏验证：恶意篡改 Fold 1 结束之后的未来行情，Fold 1 的训练选参与训练指标不得改变
+    future_bars = [
+        DailyBar(
+            symbol=sym,
+            trade_date=dt,
+            open=100.0,
+            high=105.0,
+            low=95.0,
+            close=100.0,
+            volume=500_000.0,
+            amount=300_000_000.0,
+            is_synthetic=False,
+        )
+        for dt in dates
+        if dt > windows[0].train_end
+        for sym in symbols
+    ]
+    db.upsert_daily_bars(future_bars)
+    rep_after_tamper = validator.run(
+        start_date=dates[0],
+        end_date=dates[-1],
+        train_months=12,
+        test_months=3,
+        param_grid=grid,
+        continuous_portfolio=True,
+    )
+    assert rep_after_tamper.folds[0].best_params == rep1.folds[0].best_params
+    assert rep_after_tamper.folds[0].train_score == pytest.approx(rep1.folds[0].train_score)
+    assert rep_after_tamper.folds[0].train_annualized_return == pytest.approx(rep1.folds[0].train_annualized_return)
+    assert rep_after_tamper.folds[0].train_max_drawdown == pytest.approx(rep1.folds[0].train_max_drawdown)
+
+
+
 
 
 

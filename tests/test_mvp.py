@@ -1562,6 +1562,20 @@ def test_walk_forward_windows_zero_lookahead_and_continuity(tmp_path: Path) -> N
     assert rep_after_tamper.folds[0].train_max_drawdown == pytest.approx(rep1.folds[0].train_max_drawdown)
 
 
+def test_apply_params_to_config_isolates_stop_loss_ma_window() -> None:
+    from walk_forward import apply_params_to_config, default_param_grid
+
+    base = AppConfig()
+    assert base.trading.stop_loss_ma_window == 10
+    grid = default_param_grid()
+    assert any(p.get("stop_loss_ma_window") == 20 for p in grid)
+    mutated = apply_params_to_config(base, {"stop_loss_ma_window": 20, "min_holding_days": 8})
+    assert mutated.trading.stop_loss_ma_window == 20
+    assert mutated.trading.min_holding_days == 8
+    assert base.trading.stop_loss_ma_window == 10
+
+
+
 
 
 

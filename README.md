@@ -208,8 +208,12 @@ pytest -v
 build_exe.bat
 ```
 
-The build outputs `dist\AI_AutoInvest.exe`. The exe reads and writes its runtime data **next to itself**
-(`dist\config\`, `dist\data\`, `dist\logs\`, `dist\reports\`), so copy your configuration and market database once:
+The build outputs `dist\AI_AutoInvest.exe`. Before building, the script stops any running `AI_AutoInvest.exe`
+(a running copy locks the file and causes `PermissionError`). After building, it copies `config\app_config.json`
+and `data\quant_system.db` into `dist\` **only when those files are missing**, so existing data in `dist\` is never overwritten.
+
+The exe reads and writes its runtime data **next to itself** (`dist\config\`, `dist\data\`, `dist\logs\`, `dist\reports\`).
+If you ever need to copy the files manually:
 
 ```powershell
 New-Item -ItemType Directory -Force dist\config, dist\data | Out-Null

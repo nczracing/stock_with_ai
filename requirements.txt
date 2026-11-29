@@ -1,16 +1,19 @@
-# 核心数据与量化计算
-numpy>=1.26.0
-pandas>=2.2.0
-akshare>=1.14.0
+# Core data & quantitative computing
+numpy==2.5.2
+pandas==3.1.1
+akshare==1.20.65
 
-# 配置校验与强约束 Schema
-pydantic>=2.7.0
+# Configuration & schema validation
+pydantic==2.13.4
 
-# HTTP 客户端（Agnes AI OpenAI 兼容接口调用与连通性测速）
-httpx>=0.27.0
+# HTTP client (Agnes AI OpenAI-compatible API & connectivity check)
+httpx==0.28.1
 
-# 终端交互界面美化
-rich>=13.7.0
+# Terminal UI
+rich==15.0.0
 
-# Windows 独立可执行文件打包
-pyinstaller>=6.10.0
+# Windows standalone executable packaging
+pyinstaller==6.22.3
+
+# Testing & CI
+pytest==9.2.0

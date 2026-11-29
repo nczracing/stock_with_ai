@@ -1,5 +1,7 @@
 # A-Share Quantitative Simulation & AI Event-Driven Engine
 
+[![CI](https://github.com/nczracing/stock_with_ai/actions/workflows/ci.yml/badge.svg)](https://github.com/nczracing/stock_with_ai/actions/workflows/ci.yml)
+
 A daily-bar, swing-trading research system for the Chinese A-share market. It combines a
 volatility-adjusted momentum rotation strategy with an **independent, hard-coded risk gateway**
 and a **narrow-task LLM filter** (Agnes AI) that can only *veto* trades on major negative events.
@@ -105,7 +107,7 @@ All of the above are configurable in `TradingConfig` (`core/config_manager.py`).
 
 ### 1. Prerequisites
 
-- Python 3.10+
+- Python 3.12+ (pinned runtime and test dependencies in `requirements.txt`)
 - Windows is the primary target (a PyInstaller build script is provided); the source runs on any OS with the dependencies installed.
 
 ```bash
@@ -166,11 +168,20 @@ python main.py paper --action run      # after-close analysis for the latest tra
 python main.py paper --action status   # NAV, positions and latest brief
 ```
 
-### 4. Test
+### 4. Testing & Development Guidelines
+
+Run the full test suite locally (all unit, rule-verification, and end-to-end tests):
 
 ```bash
-python -m pytest tests -q
+pytest -v
 ```
+
+**Development & CI standards:**
+
+- **Continuous Integration**: Every `push` and `pull_request` targeting `main` triggers [`.github/workflows/ci.yml`](.github/workflows/ci.yml), which installs pinned dependencies from `requirements.txt` and runs `pytest -v` on Ubuntu. All tests must pass locally before pushing.
+- **Deterministic Dependencies**: Runtime, packaging, and test dependencies (`numpy`, `pandas`, `akshare`, `pydantic`, `httpx`, `rich`, `pyinstaller`, `pytest`) are pinned to exact tested versions in `requirements.txt`.
+- **No Look-Ahead Bias**: Strategy signals computed for date *T* may only read bars with `trade_date <= T`; orders execute no earlier than *T+1* open.
+- **Zero-Secret Commits**: Never hardcode or commit API keys, `.env`, `app_config.json`, SQLite databases (`*.db`), generated `reports/`, or build artifacts (`dist/`, `build/`). Always run offline-safe tests using `tmp_path` isolation and mocked network responses.
 
 ### 5. Optional: build a Windows executable
 

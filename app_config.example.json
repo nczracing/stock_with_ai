@@ -1,0 +1,155 @@
+{
+  "agnes_api_base_url": "https://apihub.agnes-ai.com/v1",
+  "agnes_api_key": "YOUR_API_KEY_HERE",
+  "agnes_model": "agnes-3.0-flash",
+  "agnes_timeout_seconds": 20.0,
+  "initial_capital": 100000.0,
+  "risk": {
+    "max_single_stock_pct": 0.2,
+    "max_sector_etf_pct": 0.5,
+    "min_cash_buffer_pct": 0.0,
+    "single_position_stop_loss_pct": -0.045,
+    "max_portfolio_drawdown_pct": -0.12,
+    "kill_switch_cooldown_days": 20
+  },
+  "trading": {
+    "commission_rate": 0.00025,
+    "min_commission": 5.0,
+    "stamp_duty_rate": 0.0005,
+    "transfer_fee_rate": 1e-05,
+    "slippage_bps": 5.0,
+    "min_holding_days": 5,
+    "defensive_min_holding_days": 10,
+    "max_holding_days": 15,
+    "rebalance_buffer_pct": 0.1,
+    "bear_market_max_exposure": 0.5,
+    "defensive_symbols": [
+      "512890"
+    ],
+    "cash_yield_annual_rate": 0.016,
+    "max_bias_20_pct": 0.07,
+    "stop_loss_ma_window": 10,
+    "stop_loss_ma_confirm_days": 2,
+    "min_daily_turnover": 50000000.0,
+    "max_positions": 2
+  },
+  "universe": [
+    {
+      "symbol": "510300",
+      "name": "沪深300ETF",
+      "asset_type": "etf",
+      "sector": "宽基-沪深300",
+      "tier": "defensive",
+      "limit_pct": 0.1,
+      "enabled": true
+    },
+    {
+      "symbol": "588000",
+      "name": "科创50ETF",
+      "asset_type": "etf",
+      "sector": "科技-科创50",
+      "tier": "offensive",
+      "limit_pct": 0.2,
+      "enabled": true
+    },
+    {
+      "symbol": "512890",
+      "name": "红利低波ETF",
+      "asset_type": "etf",
+      "sector": "防御-红利低波",
+      "tier": "defensive",
+      "limit_pct": 0.1,
+      "enabled": true
+    },
+    {
+      "symbol": "510500",
+      "name": "中证500ETF",
+      "asset_type": "etf",
+      "sector": "宽基-中证500",
+      "tier": "offensive",
+      "limit_pct": 0.1,
+      "enabled": true
+    },
+    {
+      "symbol": "512480",
+      "name": "半导体ETF",
+      "asset_type": "etf",
+      "sector": "科技-半导体",
+      "tier": "offensive",
+      "limit_pct": 0.1,
+      "enabled": true
+    },
+    {
+      "symbol": "512010",
+      "name": "医药ETF",
+      "asset_type": "etf",
+      "sector": "医疗-医药",
+      "tier": "offensive",
+      "limit_pct": 0.1,
+      "enabled": true
+    },
+    {
+      "symbol": "512880",
+      "name": "证券ETF",
+      "asset_type": "etf",
+      "sector": "金融-证券",
+      "tier": "offensive",
+      "limit_pct": 0.1,
+      "enabled": true
+    },
+    {
+      "symbol": "600519",
+      "name": "贵州茅台",
+      "asset_type": "stock",
+      "sector": "消费-白酒",
+      "tier": "offensive",
+      "limit_pct": 0.1,
+      "enabled": true
+    },
+    {
+      "symbol": "601318",
+      "name": "中国平安",
+      "asset_type": "stock",
+      "sector": "金融-保险",
+      "tier": "offensive",
+      "limit_pct": 0.1,
+      "enabled": true
+    },
+    {
+      "symbol": "600036",
+      "name": "招商银行",
+      "asset_type": "stock",
+      "sector": "金融-银行",
+      "tier": "offensive",
+      "limit_pct": 0.1,
+      "enabled": true
+    },
+    {
+      "symbol": "300750",
+      "name": "宁德时代",
+      "asset_type": "stock",
+      "sector": "新能源-电池",
+      "tier": "offensive",
+      "limit_pct": 0.2,
+      "enabled": true
+    },
+    {
+      "symbol": "601899",
+      "name": "紫金矿业",
+      "asset_type": "stock",
+      "sector": "周期-有色金属",
+      "tier": "offensive",
+      "limit_pct": 0.1,
+      "enabled": true
+    },
+    {
+      "symbol": "000333",
+      "name": "美的集团",
+      "asset_type": "stock",
+      "sector": "消费-家电",
+      "tier": "offensive",
+      "limit_pct": 0.1,
+      "enabled": true
+    }
+  ]
+}

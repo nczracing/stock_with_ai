@@ -1,0 +1,40 @@
+# ---- Python caches & virtual environments ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# ---- Secrets & sensitive config (keep real keys local only) ----
+.env
+.env.*
+!.env.example
+app_config.json
+!app_config.example.json
+*secret*
+*token*
+
+# ---- Local databases, market cache, logs, desktop-pet runtime files ----
+*.db
+*.sqlite
+*.sqlite3
+*.csv
+*.parquet
+logs/
+data/
+cache/
+reports/
+latest_pet_brief.json
+
+# ---- PyInstaller artifacts ----
+build/
+dist/
+*.spec
+*.exe
+
+# ---- IDE & OS files ----
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

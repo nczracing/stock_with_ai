@@ -168,9 +168,9 @@ def build_walk_forward_windows(
 
 
 def default_param_grid() -> list[dict[str, Any]]:
-    """預設低自由度抗過擬合參數尋優網格（Round 9：加入熊市總倉位上限 bear_market_max_exposure=0/0.25/0.50）。"""
+    """預設低自由度抗過擬合參數尋優網格（Round 25：擴大換倉門檻上限至 4.0x 以進一步過濾邊際換倉摩擦）。"""
     grid_spec = {
-        "switch_cost_multiplier": [2.0, 3.0],
+        "switch_cost_multiplier": [2.0, 4.0],
         "min_holding_days": [5, 8],
         "stop_loss_ma_window": [10, 15, 20],
         "target_benchmark_volatility": [0.18, 0.22],

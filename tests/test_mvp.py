@@ -1575,6 +1575,32 @@ def test_apply_params_to_config_isolates_stop_loss_ma_window() -> None:
     assert base.trading.stop_loss_ma_window == 10
 
 
+def test_min_entry_sharpe_conviction_blocks_weak_coinflip_entries() -> None:
+    import pandas as pd
+
+    cfg = AppConfig(initial_capital=100000.0)
+    strategy = MomentumRotationStrategy(cfg)
+    dates = pd.date_range("2025-01-01", periods=70, freq="B").strftime("%Y-%m-%d").tolist()
+
+    # 构造微弱趋势资产（close > MA20 > MA60 且 mom20 > 0，但高波动下夏普动量 < 1.50）
+    weak_chop = [1.0 + i * 0.0004 + (0.015 if i % 2 == 0 else -0.015) for i in range(69)] + [1.045]
+    bars_map = {
+        "512480": pd.DataFrame({"trade_date": dates, "close": weak_chop, "amount": [2e9] * 70}),
+    }
+    allocs, orders = strategy.generate_targets(
+        as_of_date=dates[-1],
+        bars_by_symbol=bars_map,
+        current_positions={},
+        total_equity=100000.0,
+    )
+    alloc_map = {a.symbol: a for a in allocs}
+    assert 0.0 < alloc_map["512480"].quant_score < 1.50
+    assert alloc_map["512480"].final_target_weight == 0.0
+    assert "动量信念不足" in alloc_map["512480"].filter_reason
+    assert orders == []
+
+
+
 
 
 

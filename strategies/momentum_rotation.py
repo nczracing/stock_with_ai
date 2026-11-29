@@ -27,6 +27,9 @@ from core.models import AgnesAnalysisResult, Instrument, ProposedOrder, TargetAl
 logger = logging.getLogger(__name__)
 
 
+MIN_ENTRY_SHARPE_CONVICTION = 1.50
+
+
 def _floor_lot(shares: float, lot_size: int = 100) -> int:
     if shares <= 0:
         return 0
@@ -378,7 +381,7 @@ class MomentumRotationStrategy:
         locked_symbols = {c["inst"].symbol for c in locked_holdings}
         open_slots = max(0, trading_cfg.max_positions - len(locked_holdings))
 
-        # 选出未遭一票否决、未触发止损破位、未超买（仅新开仓禁止追高）、符合牛熊与一手门槛的前 N 名候选
+        # 选出未遭一票否决、未触发止损破位、未超买（仅新开仓禁止追高且需满足最低信念动量门槛）、符合牛熊与一手门槛的前 N 名候选
         eligible = [
             c
             for c in scored_candidates
@@ -388,7 +391,10 @@ class MomentumRotationStrategy:
             and c["lot_affordable"]
             and c["quant_score"] > 0
             and (is_bull or c["inst"].symbol in bear_defensive_set)
-            and (c["cur_shares"] > 0 or not c["overbought_blocked"])
+            and (
+                c["cur_shares"] > 0
+                or (not c["overbought_blocked"] and c["quant_score"] >= MIN_ENTRY_SHARPE_CONVICTION)
+            )
         ]
         eligible.sort(key=lambda x: x["quant_score"], reverse=True)
 
@@ -536,6 +542,11 @@ class MomentumRotationStrategy:
                     f"BIAS_20={c['bias_20']*100:.1f}%>{trading_cfg.max_bias_20_pct*100:.1f}%短期超买禁止追高"
                 )
                 filter_reason = f"{sym}({inst.name})BIAS_20={c['bias_20']*100:.1f}%超买禁追高"
+            elif c["cur_shares"] == 0 and c["quant_score"] < MIN_ENTRY_SHARPE_CONVICTION:
+                reason = (
+                    f"动量信念度不足(Score={c['quant_score']:.2f}<{MIN_ENTRY_SHARPE_CONVICTION:.2f})，留存现金计息"
+                )
+                filter_reason = f"{sym}({inst.name})动量信念不足(<{MIN_ENTRY_SHARPE_CONVICTION:.2f})"
             elif tw > 0 and sym in selected_symbols:
                 regime_tag = "牛市夏普" if is_bull else "熊市防御"
                 tier_tag = "防御" if c["is_defensive"] else "进攻"

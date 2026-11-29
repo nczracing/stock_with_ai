@@ -1666,6 +1666,27 @@ def test_conservative_dual_window_volatility_penalizes_recent_spikes() -> None:
     assert alloc_map["512880"].final_target_weight > alloc_map["512480"].final_target_weight
 
 
+def test_cli_walkforward_subcommand_passes_args_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    import main as cli_main
+    import walk_forward
+
+    captured: dict[str, object] = {}
+
+    def fake_wf_main(argv: list[str] | None = None) -> int:
+        captured["argv"] = argv
+        return 0
+
+    monkeypatch.setattr(walk_forward, "main", fake_wf_main)
+    assert cli_main.main(["walkforward", "--train-months", "12", "--test-months", "3"]) == 0
+    assert captured["argv"] == ["--train-months", "12", "--test-months", "3"]
+
+    assert cli_main.main(["walkforward"]) == 0
+    assert captured["argv"] == []
+
+    # 顶层帮助信息中应列出 walkforward 子命令
+    assert "walkforward" in cli_main.build_parser().format_help()
+
+
 def test_volatility_floor_shrinkage_prevents_ultra_low_vol_score_inflation() -> None:
     import pandas as pd
 

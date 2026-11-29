@@ -202,15 +202,37 @@ pytest -v
 - **No Look-Ahead Bias**: Strategy signals computed for date *T* may only read bars with `trade_date <= T`; orders execute no earlier than *T+1* open.
 - **Zero-Secret Commits**: Never hardcode or commit API keys, `.env`, `app_config.json`, SQLite databases (`*.db`), generated `reports/`, or build artifacts (`dist/`, `build/`). Always run offline-safe tests using `tmp_path` isolation and mocked network responses.
 
-### 5. Optional: build a Windows executable
+### 5. Build and run the Windows executable (recommended for daily use)
 
 ```bat
 build_exe.bat
 ```
 
-Runtime data (`config/`, `data/`, `logs/`, `reports/`) is always stored outside the PyInstaller temp
-directory. Override the location with `AI_INVEST_HOME`, and the desktop-pet sync file with
-`AI_INVEST_PET_BRIEF_PATH`.
+The build outputs `dist\AI_AutoInvest.exe`. The exe reads and writes its runtime data **next to itself**
+(`dist\config\`, `dist\data\`, `dist\logs\`, `dist\reports\`), so copy your configuration and market database once:
+
+```powershell
+New-Item -ItemType Directory -Force dist\config, dist\data | Out-Null
+Copy-Item config\app_config.json dist\config\ -Force
+Copy-Item data\quant_system.db dist\data\ -Force
+```
+
+Then run everything from the exe (double-click for the interactive menu, or use subcommands):
+
+```powershell
+dist\AI_AutoInvest.exe                          # interactive menu (0-6)
+dist\AI_AutoInvest.exe config --show            # view masked config
+dist\AI_AutoInvest.exe fetch                    # incremental A-share daily bars
+dist\AI_AutoInvest.exe backtest                 # 2021-2026 backtest vs CSI 300
+dist\AI_AutoInvest.exe paper --action run       # after-close paper trading
+dist\AI_AutoInvest.exe paper --action status    # account / positions / brief
+dist\AI_AutoInvest.exe walkforward              # 20-fold OOS Walk-Forward (~3-4 min)
+```
+
+Override the runtime location with `AI_INVEST_HOME` (for example, to share one data directory between
+the source tree and the exe), and the desktop-pet sync file with `AI_INVEST_PET_BRIEF_PATH`.
+
+Note: `dist\` is git-ignored and holds your API key and local database, so never commit it.
 
 ## Repository Hygiene
 

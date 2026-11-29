@@ -16,6 +16,7 @@ import argparse
 import calendar
 import itertools
 import math
+import sys
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -507,13 +508,16 @@ def format_walk_forward_summary(report: WalkForwardReport) -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description="Run 2021-2026 Walk-Forward Out-of-Sample Validation")
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="AI_AutoInvest.exe walkforward" if getattr(sys, "frozen", False) else "python walk_forward.py",
+        description="Run 2021-2026 Walk-Forward Out-of-Sample Validation",
+    )
     parser.add_argument("--start", default="2021-01-01", help="Overall start date YYYY-MM-DD")
     parser.add_argument("--end", default="2026-11-27", help="Overall end date YYYY-MM-DD")
     parser.add_argument("--train-months", type=int, default=12, help="Training window length in months")
     parser.add_argument("--test-months", type=int, default=3, help="OOS test window length in months")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     cfg_mgr = ConfigManager()
     cfg_mgr.load()

@@ -7,6 +7,7 @@
 4. `python main.py analyze`：运行内置 6 类舆情排雷、多空冲突、反讽过滤与提示注入防御测试；
 5. `python main.py backtest`：运行 2021–2026 历史回测并对比沪深300基准；
 6. `python main.py paper`：执行单日盘后模拟调仓、1 周连续试运行、查看账户净值与 <=300 字简报。
+7. `python main.py walkforward`：滚动样本外验证（12M 训练 / 3M 测试，零前瞻），参数透传给 `walk_forward.py`。
 """
 
 from __future__ import annotations
@@ -700,9 +701,10 @@ def run_interactive_menu(cfg_mgr: ConfigManager, db: QuantDatabase) -> None:
             "  [3] 测试 Agnes 新闻排雷、冲突识别与防注入样本 (`analyze`)\n"
             "  [4] 运行 2021–2026 历史回测与沪深300对比 (`backtest`)\n"
             "  [5] 模拟资金试运行（1周演练 / 每日简报 / 账户查看）(`paper`)\n"
+            "  [6] 滚动样本外验证 Walk-Forward（约 3–4 分钟，零前瞻）(`walkforward`)\n"
             "  [0] 退出系统"
         )
-        choice = input("请选择功能 [0-5]: ").strip()
+        choice = input("请选择功能 [0-6]: ").strip()
         if choice == "1":
             handle_config(cfg_mgr)
         elif choice == "2":
@@ -714,16 +716,19 @@ def run_interactive_menu(cfg_mgr: ConfigManager, db: QuantDatabase) -> None:
             handle_backtest(cfg_mgr, db)
         elif choice == "5":
             handle_paper(cfg_mgr, db)
+        elif choice == "6":
+            handle_walkforward([])
         elif choice == "0":
             console.print("已安全退出。")
             break
         else:
-            console.print("[red]无效输入，请输入 0-5。[/red]")
+            console.print("[red]无效输入，请输入 0-6。[/red]")
 
 
 def build_parser() -> argparse.ArgumentParser:
+    frozen = getattr(sys, "frozen", False)
     parser = argparse.ArgumentParser(
-        prog="python main.py",
+        prog="AI_AutoInvest.exe" if frozen else "python main.py",
         description="AI 自动投资（A 股量化与智能决策系统）V1 MVP",
     )
     sub = parser.add_subparsers(dest="command")
@@ -755,10 +760,29 @@ def build_parser() -> argparse.ArgumentParser:
     p_pp.add_argument("--fetch", action="store_true", help="运行日结前先增量拉取最新行情")
     p_pp.add_argument("--quiet", action="store_true", help="静默模式，适合桌面宠物/定时任务后台调用")
 
+    p_wf = sub.add_parser(
+        "walkforward",
+        help="滚动样本外验证（12M 训练 / 3M 测试，零前瞻）；其后参数透传给 walk_forward.py",
+        add_help=False,
+    )
+    p_wf.add_argument("wf_args", nargs=argparse.REMAINDER, help="walk_forward.py 参数，如 --train-months 12")
+
     return parser
 
 
+def handle_walkforward(wf_args: Optional[list[str]] = None) -> int:
+    """运行滚动样本外验证（Walk-Forward OOS），与源码 `python walk_forward.py` 行为一致。"""
+    from walk_forward import main as walk_forward_main
+
+    return walk_forward_main(list(wf_args or []))
+
+
 def main(argv: Optional[list[str]] = None) -> int:
+    raw = list(sys.argv[1:] if argv is None else argv)
+    # walkforward 的参数原样透传给 walk_forward.py（含 --help），在加载配置/数据库前直接分派。
+    if raw[:1] == ["walkforward"]:
+        return handle_walkforward(raw[1:])
+
     parser = build_parser()
     args = parser.parse_args(argv)
 
@@ -785,6 +809,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.command == "backtest":
         handle_backtest(cfg_mgr, db, start_date=args.start, end_date=args.end)
         return 0
+    if args.command == "walkforward":
+        return handle_walkforward(args.wf_args)
     if args.command == "paper":
         return handle_paper(
             cfg_mgr,

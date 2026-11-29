@@ -1665,6 +1665,31 @@ def test_conservative_dual_window_volatility_penalizes_recent_spikes() -> None:
     assert alloc_map["512880"].final_target_weight > alloc_map["512480"].final_target_weight
 
 
+def test_volatility_floor_shrinkage_prevents_ultra_low_vol_score_inflation() -> None:
+    import pandas as pd
+
+    cfg = AppConfig(initial_capital=100000.0)
+    strategy = MomentumRotationStrategy(cfg)
+    dates = pd.date_range("2025-01-01", periods=70, freq="B").strftime("%Y-%m-%d").tolist()
+
+    # 512890 极窄幅慢爬（20日仅 +1.4%，无波动下若无 1.0% 下限会虚高到 >3）；应因 Score < 1.50 被现金池取代
+    tiny_crawl = [1.0 + i * 0.0007 for i in range(70)]
+    bars_map = {
+        "512890": pd.DataFrame({"trade_date": dates, "close": tiny_crawl, "amount": [2e9] * 70}),
+    }
+    allocs, orders = strategy.generate_targets(
+        as_of_date=dates[-1],
+        bars_by_symbol=bars_map,
+        current_positions={},
+        total_equity=100000.0,
+    )
+    alloc_map = {a.symbol: a for a in allocs}
+    assert alloc_map["512890"].quant_score < 1.50
+    assert alloc_map["512890"].final_target_weight == 0.0
+    assert orders == []
+
+
+
 
 
 

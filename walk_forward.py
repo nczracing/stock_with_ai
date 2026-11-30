@@ -580,8 +580,8 @@ def format_walk_forward_summary(report: WalkForwardReport) -> str:
     bench_total_pct = report.benchmark_return * 100
     mdd_gap = (report.max_drawdown - bench["mdd"]) * 100
     conc_warn = ""
-    if conc["n_folds"] >= 3 and (
-        (isinstance(conc["best_log_share"], float) and conc["best_log_share"] >= 0.50)
+    if conc["n_folds"] >= 2 and (
+        (isinstance(conc["best_log_share"], float) and not math.isnan(conc["best_log_share"]) and conc["best_log_share"] >= 0.50)
         or conc["loo_best_compound"] <= 0.02
     ):
         conc_warn = (
@@ -697,8 +697,8 @@ def print_walk_forward_console(report: WalkForwardReport) -> None:
     conc = _fold_concentration(report.folds)
     mdd_gap = (report.max_drawdown - bench["mdd"]) * 100
     conc_line = ""
-    if conc["n_folds"] >= 3 and (
-        (isinstance(conc["best_log_share"], float) and conc["best_log_share"] >= 0.50)
+    if conc["n_folds"] >= 2 and (
+        (isinstance(conc["best_log_share"], float) and not math.isnan(conc["best_log_share"]) and conc["best_log_share"] >= 0.50)
         or conc["loo_best_compound"] <= 0.02
     ):
         conc_line = (

@@ -170,10 +170,15 @@ def build_walk_forward_windows(
 
 
 def default_param_grid() -> list[dict[str, Any]]:
-    """預設低自由度抗過擬合參數尋優網格（Round 33：剔除高換手雜訊 MA10 止損，保留 MA15/MA20）。"""
+    """預設低自由度抗過擬合參數尋優網格。
+
+    Round 33：剔除高換手雜訊 MA10 止損，保留 MA15/MA20。
+    Round 52：固定換倉緩衝 2.0x 與最短持有 5 日（原網格 4.0x / 8 日在 48 組固定參數掃描中
+    於前後兩個獨立半段一致偏差），把網格由 48 組縮減為 12 組，降低逐段選參的過擬合自由度。
+    """
     grid_spec = {
-        "switch_cost_multiplier": [2.0, 4.0],
-        "min_holding_days": [5, 8],
+        "switch_cost_multiplier": [2.0],
+        "min_holding_days": [5],
         "stop_loss_ma_window": [15, 20],
         "target_benchmark_volatility": [0.18, 0.22],
         "bear_market_max_exposure": [0.0, 0.25, 0.50],

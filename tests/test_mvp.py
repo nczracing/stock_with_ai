@@ -1570,7 +1570,10 @@ def test_apply_params_to_config_isolates_stop_loss_ma_window() -> None:
     grid = default_param_grid()
     assert any(p.get("stop_loss_ma_window") == 20 for p in grid)
     assert any(p.get("bear_market_max_exposure") == 0.0 for p in grid)
-    assert any(p.get("switch_cost_multiplier") == 4.0 for p in grid)
+    # Round 52 有意收縮網格：換倉緩衝與最短持有固定，只讓 MA 窗口 / 波動目標 / 熊市倉位自適應
+    assert {p["switch_cost_multiplier"] for p in grid} == {2.0}
+    assert {p["min_holding_days"] for p in grid} == {5}
+    assert len(grid) == 12
     mutated = apply_params_to_config(
         base,
         {"stop_loss_ma_window": 20, "min_holding_days": 8, "bear_market_max_exposure": 0.25},

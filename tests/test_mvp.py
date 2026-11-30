@@ -1569,11 +1569,13 @@ def test_apply_params_to_config_isolates_stop_loss_ma_window() -> None:
     assert base.trading.stop_loss_ma_window == 10
     grid = default_param_grid()
     assert any(p.get("stop_loss_ma_window") == 20 for p in grid)
-    assert any(p.get("bear_market_max_exposure") == 0.0 for p in grid)
-    # Round 52 有意收縮網格：換倉緩衝與最短持有固定，只讓 MA 窗口 / 波動目標 / 熊市倉位自適應
+    # Round 52/53 有意收縮網格：僅保留 MA15 / MA20 止損窗口自適應，其餘固定為系統原默認值
     assert {p["switch_cost_multiplier"] for p in grid} == {2.0}
     assert {p["min_holding_days"] for p in grid} == {5}
-    assert len(grid) == 12
+    assert {p["target_benchmark_volatility"] for p in grid} == {0.20}
+    assert {p["bear_market_max_exposure"] for p in grid} == {0.50}
+    assert {p["stop_loss_ma_window"] for p in grid} == {15, 20}
+    assert len(grid) == 2
     mutated = apply_params_to_config(
         base,
         {"stop_loss_ma_window": 20, "min_holding_days": 8, "bear_market_max_exposure": 0.25},

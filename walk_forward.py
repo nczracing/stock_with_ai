@@ -175,13 +175,15 @@ def default_param_grid() -> list[dict[str, Any]]:
     Round 33：剔除高換手雜訊 MA10 止損，保留 MA15/MA20。
     Round 52：固定換倉緩衝 2.0x 與最短持有 5 日（原網格 4.0x / 8 日在 48 組固定參數掃描中
     於前後兩個獨立半段一致偏差），把網格由 48 組縮減為 12 組，降低逐段選參的過擬合自由度。
+    Round 53：進一步把波動目標固定為 0.20、熊市倉位上限固定為 0.50（皆為系統原有默認值，
+    固定後三種切分的收益 / 夏普 / 卡瑪全面不劣化），只保留 MA15 / MA20 止損窗口自適應（2 組）。
     """
     grid_spec = {
         "switch_cost_multiplier": [2.0],
         "min_holding_days": [5],
         "stop_loss_ma_window": [15, 20],
-        "target_benchmark_volatility": [0.18, 0.22],
-        "bear_market_max_exposure": [0.0, 0.25, 0.50],
+        "target_benchmark_volatility": [0.20],
+        "bear_market_max_exposure": [0.50],
     }
     keys = list(grid_spec.keys())
     return [dict(zip(keys, vals)) for vals in itertools.product(*(grid_spec[k] for k in keys))]
@@ -611,7 +613,11 @@ def format_walk_forward_summary(report: WalkForwardReport) -> str:
         "## 七、结论解读",
         "",
         f"- **优势在控制回撤**：策略最大回撤比沪深300 少亏 **{mdd_gap:.2f} 个百分点**。",
-        f"- **收益偏低的主要原因之一**：{zero_bear} 段选择了熊市 0% 仓位，大部分时间基本空仓等待。这样能避开大跌，但也错过了一部分反弹。",
+        *(
+            [f"- **收益偏低的主要原因之一**：{zero_bear} 段选择了熊市 0% 仓位，大部分时间基本空仓等待。这样能避开大跌，但也错过了一部分反弹。"]
+            if zero_bear > 0
+            else []
+        ),
         f"- **风险调整后收益**：夏普比率为 {report.sharpe_ratio:.3f}，"
         + ("已超过 1，表现较好。" if report.sharpe_ratio >= 1.0 else "仍低于 1，说明每单位风险的回报还有提升空间。"),
         "",
@@ -722,10 +728,15 @@ def print_walk_forward_console(report: WalkForwardReport) -> None:
         "已超过 1，表现较好。" if report.sharpe_ratio >= 1.0
         else "仍低于 1，说明每单位风险的回报还有提升空间。"
     )
+    zero_bear_line = (
+        f"- 收益偏低的主要原因之一：{zero_bear} 段选择了熊市 0% 仓位，大部分时间基本空仓，避开了大跌，也错过了部分反弹。\n"
+        if zero_bear > 0
+        else ""
+    )
     console.print(
         Panel(
             f"- 优势在控制回撤：最大回撤比沪深300 少亏 {mdd_gap:.2f} 个百分点。\n"
-            f"- 收益偏低的主要原因之一：{zero_bear} 段选择了熊市 0% 仓位，大部分时间基本空仓，避开了大跌，也错过了部分反弹。\n"
+            f"{zero_bear_line}"
             f"- 风险调整后收益：夏普比率 {report.sharpe_ratio:.3f}，{verdict}",
             title="结论解读",
             border_style="magenta",

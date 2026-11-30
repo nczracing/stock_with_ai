@@ -28,6 +28,7 @@ import pandas as pd
 from backtest.engine import BacktestEngine, BacktestReport
 from core.config_manager import BENCHMARK_SYMBOL, REPORTS_DIR, AppConfig, ConfigManager
 from core.database import QuantDatabase
+from strategies.momentum_rotation import use_causal_indicator_cache
 
 
 BASELINE_METRICS: dict[str, float] = {
@@ -218,6 +219,7 @@ class WalkForwardValidator:
         test_months: int = 3,
         param_grid: Optional[list[dict[str, Any]]] = None,
         continuous_portfolio: bool = True,
+        use_cache: bool = True,
     ) -> WalkForwardReport:
         base_cfg = self.config_manager.get()
         engine = BacktestEngine(self.config_manager, self.db)
@@ -299,7 +301,15 @@ class WalkForwardValidator:
         total_cash_interest = 0.0
         total_filled_trades = 0
 
-        for w_idx, win in enumerate(windows):
+        with (
+            use_causal_indicator_cache(
+                prepared_series=preloaded_prepared_series,
+                prepared_bench=preloaded_prepared_bench,
+            )
+            if use_cache
+            else __import__("contextlib").nullcontext()
+        ):
+          for w_idx, win in enumerate(windows):
             # 1. 僅在訓練窗口 [train_start, train_end] 尋優（完全不見 test_start..test_end）
             best_params = candidates[0]
             best_score = -1e18

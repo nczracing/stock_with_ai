@@ -1687,6 +1687,60 @@ def test_cli_walkforward_subcommand_passes_args_through(monkeypatch: pytest.Monk
     assert "walkforward" in cli_main.build_parser().format_help()
 
 
+def test_walk_forward_causal_cache_matches_uncached_bit_for_bit(tmp_path: Path) -> None:
+    from walk_forward import WalkForwardValidator
+
+    cfg_mgr = ConfigManager(tmp_path / "app_config.json")
+    cfg_mgr.load()
+    db = QuantDatabase(tmp_path / "quant.db")
+    MarketCollector(cfg_mgr, db).seed_synthetic_demo_data(
+        start_date="2023-01-03",
+        end_date="2024-03-29",
+    )
+    validator = WalkForwardValidator(cfg_mgr, db)
+    grid = [
+        {
+            "switch_cost_multiplier": 2.0,
+            "min_holding_days": 5,
+            "stop_loss_ma_window": 10,
+            "target_benchmark_volatility": 0.18,
+            "bear_market_max_exposure": 0.0,
+        },
+        {
+            "switch_cost_multiplier": 4.0,
+            "min_holding_days": 8,
+            "stop_loss_ma_window": 20,
+            "target_benchmark_volatility": 0.22,
+            "bear_market_max_exposure": 0.50,
+        },
+    ]
+    rep_cached = validator.run(
+        start_date="2023-01-03",
+        end_date="2024-03-29",
+        train_months=9,
+        test_months=3,
+        param_grid=grid,
+        use_cache=True,
+    )
+    rep_uncached = validator.run(
+        start_date="2023-01-03",
+        end_date="2024-03-29",
+        train_months=9,
+        test_months=3,
+        param_grid=grid,
+        use_cache=False,
+    )
+    assert rep_cached.final_nav == rep_uncached.final_nav
+    assert rep_cached.total_return == rep_uncached.total_return
+    assert rep_cached.max_drawdown == rep_uncached.max_drawdown
+    assert rep_cached.sharpe_ratio == rep_uncached.sharpe_ratio
+    assert rep_cached.total_filled_trades == rep_uncached.total_filled_trades
+    assert rep_cached.total_fees == rep_uncached.total_fees
+    assert rep_cached.total_cash_interest == rep_uncached.total_cash_interest
+    assert rep_cached.nav_series == rep_uncached.nav_series
+
+
+
 def test_walk_forward_report_is_readable_chinese_markdown() -> None:
     from walk_forward import WalkForwardFoldResult, WalkForwardReport, format_walk_forward_summary
 

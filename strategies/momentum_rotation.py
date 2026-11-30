@@ -13,10 +13,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import logging
 import math
 from bisect import bisect_right
-from typing import Mapping, Optional
+from typing import Iterator, Mapping, Optional
 
 import numpy as np
 import pandas as pd
@@ -26,6 +28,70 @@ from core.models import AgnesAnalysisResult, Instrument, ProposedOrder, TargetAl
 from features.quant_factors import compute_conservative_sharpe_momentum
 
 logger = logging.getLogger(__name__)
+
+
+class CausalBacktestCache:
+    """Walk-Forward 专用只读因果指标缓存（严格保证条目仅读取 `<= as_of_date` 切片）。"""
+
+    def __init__(
+        self,
+        prepared_series: Optional[Mapping[str, tuple[list[str], np.ndarray, np.ndarray]]] = None,
+        prepared_bench: Optional[tuple[list[str], np.ndarray]] = None,
+    ) -> None:
+        self.symbol_features: dict[tuple[str, int], tuple[float, float, float, float, float, float]] = {}
+        self.ma_break_sym: dict[tuple[str, int, int, int], tuple[bool, Optional[float]]] = {}
+        self.ma_break: dict[tuple[int, int, int, int], tuple[bool, Optional[float]]] = {}
+        self.bench_regime: dict[int, dict[str, object]] = {}
+        self.bench_vol: dict[tuple[int, int], float] = {}
+        self.series_bases: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self.bench_base: Optional[np.ndarray] = None
+        self._pinned_bases: dict[int, object] = {}
+        if prepared_series:
+            for sym, (_, s_cl, s_am) in prepared_series.items():
+                b_cl = s_cl.base if isinstance(s_cl.base, np.ndarray) else s_cl
+                b_am = s_am.base if isinstance(s_am.base, np.ndarray) else s_am
+                self.series_bases[sym] = (b_cl, b_am)
+                self._pinned_bases[id(b_cl)] = b_cl
+                self._pinned_bases[id(b_am)] = b_am
+        if prepared_bench:
+            b_bc = prepared_bench[1].base if isinstance(prepared_bench[1].base, np.ndarray) else prepared_bench[1]
+            self.bench_base = b_bc
+            self._pinned_bases[id(b_bc)] = b_bc
+
+    def pin_array(self, arr: np.ndarray) -> int:
+        base = arr.base if isinstance(arr.base, np.ndarray) else arr
+        bid = id(base)
+        if bid not in self._pinned_bases:
+            self._pinned_bases[bid] = base
+        return int(arr.ctypes.data)
+
+
+_ACTIVE_CAUSAL_CACHE: contextvars.ContextVar[Optional[CausalBacktestCache]] = contextvars.ContextVar(
+    "active_causal_backtest_cache",
+    default=None,
+)
+
+
+@contextlib.contextmanager
+def use_causal_indicator_cache(
+    prepared_series: Optional[Mapping[str, tuple[list[str], np.ndarray, np.ndarray]]] = None,
+    prepared_bench: Optional[tuple[list[str], np.ndarray]] = None,
+) -> Iterator[CausalBacktestCache]:
+    """在作用域内启用因果指标缓存，退出时自动释放，绝不污染常规回测或实盘。"""
+    cache = CausalBacktestCache(prepared_series=prepared_series, prepared_bench=prepared_bench)
+    token = _ACTIVE_CAUSAL_CACHE.set(cache)
+    try:
+        yield cache
+    finally:
+        cache.symbol_features.clear()
+        cache.ma_break_sym.clear()
+        cache.ma_break.clear()
+        cache.bench_regime.clear()
+        cache.bench_vol.clear()
+        cache.series_bases.clear()
+        cache.bench_base = None
+        cache._pinned_bases.clear()
+        _ACTIVE_CAUSAL_CACHE.reset(token)
 
 
 MIN_ENTRY_SHARPE_CONVICTION = 1.50
@@ -114,11 +180,17 @@ def is_effective_ma_breakdown(
     confirm_days: int = 2,
 ) -> tuple[bool, Optional[float]]:
     """判断是否有效跌破均线（连续 `confirm_days` 个交易日收盘低于当日 MA_N）。"""
-    if len(closes) < ma_window + confirm_days - 1 or ma_window <= 0 or confirm_days <= 0:
+    n = len(closes)
+    if n < ma_window + confirm_days - 1 or ma_window <= 0 or confirm_days <= 0:
         return False, None
+    cache = _ACTIVE_CAUSAL_CACHE.get()
+    if cache is not None:
+        key = (cache.pin_array(closes), n, ma_window, confirm_days)
+        cached = cache.ma_break.get(key)
+        if cached is not None:
+            return cached
     latest_ma = float(np.mean(closes[-ma_window:]))
     broken = True
-    n = len(closes)
     for offset in range(confirm_days):
         end_idx = n - offset
         start_idx = end_idx - ma_window
@@ -126,7 +198,10 @@ def is_effective_ma_breakdown(
         if float(closes[end_idx - 1]) >= ma_at_day:
             broken = False
             break
-    return broken, latest_ma
+    res = (broken, latest_ma)
+    if cache is not None:
+        cache.ma_break[key] = res
+    return res
 
 
 def _slice_df_until(df: pd.DataFrame, as_of_date: str) -> pd.DataFrame:
@@ -154,7 +229,18 @@ def evaluate_benchmark_regime(
     if prepared_bench is not None:
         b_dates, b_closes = prepared_bench
         end_idx = bisect_right(b_dates, as_of_date)
-        closes = b_closes[:end_idx]
+        cache = _ACTIVE_CAUSAL_CACHE.get()
+        if (
+            cache is not None
+            and cache.bench_base is not None
+            and (b_closes is cache.bench_base or b_closes.base is cache.bench_base)
+        ):
+            cached_regime = cache.bench_regime.get(end_idx)
+            if cached_regime is not None:
+                return cached_regime
+            closes = b_closes[:end_idx]
+        else:
+            closes = b_closes[:end_idx]
     else:
         if benchmark_df is None or benchmark_df.empty:
             return {
@@ -198,7 +284,7 @@ def evaluate_benchmark_regime(
     above_ma60 = bool(ma60 is not None and close > ma60)
     is_bull = True if ma60 is None else (close >= ma60)
     restart_trend_ok = True if (ma20 is None and ma60 is None) else (above_ma20 or above_ma60)
-    return {
+    res = {
         "close": close,
         "ma20": ma20,
         "ma60": ma60,
@@ -207,6 +293,15 @@ def evaluate_benchmark_regime(
         "is_bull": is_bull,
         "restart_trend_ok": restart_trend_ok,
     }
+    if prepared_bench is not None:
+        cache = _ACTIVE_CAUSAL_CACHE.get()
+        if (
+            cache is not None
+            and cache.bench_base is not None
+            and (b_closes is cache.bench_base or b_closes.base is cache.bench_base)
+        ):
+            cache.bench_regime[end_idx] = res
+    return res
 
 
 class MomentumRotationStrategy:
@@ -241,7 +336,11 @@ class MomentumRotationStrategy:
         scored_candidates: list[dict] = []
         latest_prices: dict[str, float] = {}
 
+        cache = _ACTIVE_CAUSAL_CACHE.get()
+        stop_win = int(trading_cfg.stop_loss_ma_window)
+        stop_conf = int(trading_cfg.stop_loss_ma_confirm_days)
         for sym, inst in enabled_instruments.items():
+            sym_reg = False
             if prepared_series is not None and sym in prepared_series:
                 s_dates, s_closes, s_amounts = prepared_series[sym]
                 end_idx = bisect_right(s_dates, as_of_date)
@@ -249,6 +348,10 @@ class MomentumRotationStrategy:
                     continue
                 closes = s_closes[:end_idx]
                 amounts = s_amounts[:end_idx]
+                if cache is not None:
+                    reg = cache.series_bases.get(sym)
+                    if reg is not None and (s_closes is reg[0] or s_closes.base is reg[0]) and (s_amounts is reg[1] or s_amounts.base is reg[1]):
+                        sym_reg = True
             else:
                 raw_df = bars_by_symbol.get(sym)
                 if raw_df is None or raw_df.empty:
@@ -266,10 +369,6 @@ class MomentumRotationStrategy:
             if ref_price <= 0:
                 continue
 
-            # 流动性过滤：近 20 日日均成交额
-            avg_amount_20 = float(np.mean(amounts[-20:]))
-            liquid_ok = avg_amount_20 >= trading_cfg.min_daily_turnover
-
             # 单手（100 股）资金上限前置校验
             cap_pct = (
                 risk_cfg.max_single_stock_pct
@@ -279,7 +378,7 @@ class MomentumRotationStrategy:
             max_pos_budget = total_equity * cap_pct
             min_lot_cost = ref_price * 100.0 * (1.0 + trading_cfg.slippage_bps / 10000.0)
             lot_affordable = (total_equity > 0.0) and (min_lot_cost <= max_pos_budget)
-            if not lot_affordable:
+            if not lot_affordable and logger.isEnabledFor(logging.DEBUG):
                 logger.debug(
                     "[%s] %s(%s) 资金不足一手上限，跳过（1手约¥%.2f > 单票上限¥%.2f）",
                     as_of_date,
@@ -289,20 +388,50 @@ class MomentumRotationStrategy:
                     max_pos_budget,
                 )
 
-            # 夏普动量：20 日区间累计收益率 / 保守双窗口日收益率标准差 max(std_10, std_20) + 均线趋势过滤
-            mom20, daily_std_20, sharpe_momentum = compute_conservative_sharpe_momentum(closes)
+            if sym_reg and cache is not None:
+                fkey = (sym, end_idx)
+                cached_feat = cache.symbol_features.get(fkey)
+                if cached_feat is not None:
+                    avg_amount_20, mom20, daily_std_20, sharpe_momentum, ma20, ma60 = cached_feat
+                else:
+                    avg_amount_20 = float(np.mean(amounts[-20:]))
+                    mom20, daily_std_20, sharpe_momentum = compute_conservative_sharpe_momentum(closes)
+                    ma20 = float(np.mean(closes[-20:]))
+                    ma60 = float(np.mean(closes[-60:]))
+                    cache.symbol_features[fkey] = (
+                        avg_amount_20,
+                        mom20,
+                        daily_std_20,
+                        sharpe_momentum,
+                        ma20,
+                        ma60,
+                    )
+                mkey = (sym, end_idx, stop_win, stop_conf)
+                cached_ma = cache.ma_break_sym.get(mkey)
+                if cached_ma is not None:
+                    ma10_broken, ma10 = cached_ma
+                else:
+                    ma10_broken, ma10 = is_effective_ma_breakdown(
+                        closes,
+                        ma_window=stop_win,
+                        confirm_days=stop_conf,
+                    )
+                    cache.ma_break_sym[mkey] = (ma10_broken, ma10)
+            else:
+                avg_amount_20 = float(np.mean(amounts[-20:]))
+                mom20, daily_std_20, sharpe_momentum = compute_conservative_sharpe_momentum(closes)
+                ma20 = float(np.mean(closes[-20:]))
+                ma60 = float(np.mean(closes[-60:]))
+                ma10_broken, ma10 = is_effective_ma_breakdown(
+                    closes,
+                    ma_window=stop_win,
+                    confirm_days=stop_conf,
+                )
 
-            ma20 = float(np.mean(closes[-20:]))
-            ma60 = float(np.mean(closes[-60:]))
+            liquid_ok = avg_amount_20 >= trading_cfg.min_daily_turnover
             bias_20 = ((ref_price - ma20) / ma20) if ma20 > 0 else 0.0
             overbought_blocked = bias_20 > trading_cfg.max_bias_20_pct
             trend_ok = (ref_price > ma20) and (ma20 > ma60) and (mom20 > 0.0)
-
-            ma10_broken, ma10 = is_effective_ma_breakdown(
-                closes,
-                ma_window=trading_cfg.stop_loss_ma_window,
-                confirm_days=trading_cfg.stop_loss_ma_confirm_days,
-            )
 
             quant_score = sharpe_momentum if (liquid_ok and trend_ok) else 0.0
 
@@ -338,7 +467,7 @@ class MomentumRotationStrategy:
                 )
             early_stop_hit = cur_shares > 0 and (cost_stop_hit or ma10_broken or trailing_profit_hit)
 
-            is_defensive = is_defensive_symbol(sym, inst, trading_cfg)
+            is_defensive = (sym in bear_defensive_set) or (inst.tier == "defensive")
             eff_min_hold = (
                 trading_cfg.defensive_min_holding_days
                 if is_defensive
@@ -469,8 +598,20 @@ class MomentumRotationStrategy:
                 b_closes = b_sub["close"].to_numpy(dtype=float) if not b_sub.empty else np.array([], dtype=float)
             win = int(risk_cfg.vol_target_window)
             if len(b_closes) >= win + 1:
-                b_rets = np.diff(b_closes[-(win + 1):]) / b_closes[-(win + 1):-1]
-                b_vol = float(np.std(b_rets, ddof=1) * math.sqrt(252.0))
+                if (
+                    cache is not None
+                    and cache.bench_base is not None
+                    and (b_closes is cache.bench_base or b_closes.base is cache.bench_base)
+                ):
+                    bv_key = (len(b_closes), win)
+                    b_vol = cache.bench_vol.get(bv_key)
+                    if b_vol is None:
+                        b_rets = np.diff(b_closes[-(win + 1):]) / b_closes[-(win + 1):-1]
+                        b_vol = float(np.std(b_rets, ddof=1) * math.sqrt(252.0))
+                        cache.bench_vol[bv_key] = b_vol
+                else:
+                    b_rets = np.diff(b_closes[-(win + 1):]) / b_closes[-(win + 1):-1]
+                    b_vol = float(np.std(b_rets, ddof=1) * math.sqrt(252.0))
                 if b_vol > risk_cfg.target_benchmark_volatility:
                     vol_scale = max(
                         float(risk_cfg.min_vol_exposure_scale),
@@ -591,8 +732,9 @@ class MomentumRotationStrategy:
             else:
                 reason = "夏普动量排名未进入前N池"
 
+            alloc_factory = TargetAllocation.model_construct if cache is not None else TargetAllocation
             allocations.append(
-                TargetAllocation(
+                alloc_factory(
                     symbol=sym,
                     name=inst.name,
                     asset_type=inst.asset_type,

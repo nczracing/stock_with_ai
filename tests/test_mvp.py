@@ -1817,6 +1817,47 @@ def test_volatility_floor_shrinkage_prevents_ultra_low_vol_score_inflation() -> 
     assert orders == []
 
 
+def test_benchmark_below_ma20_blocks_new_entries_but_keeps_held_winners() -> None:
+    import pandas as pd
+
+    cfg = AppConfig(initial_capital=100000.0)
+    strategy = MomentumRotationStrategy(cfg)
+    dates = pd.date_range("2025-01-01", periods=70, freq="B").strftime("%Y-%m-%d").tolist()
+
+    # 沪深300仍高于 MA60（维持牛市判定），但近 5 日小幅回踩跌破 MA20
+    bench_closes = [3800.0 + i * 8.0 for i in range(60)] + [4270.0, 4240.0, 4210.0, 4190.0, 4180.0, 4170.0, 4160.0, 4150.0, 4145.0, 4140.0]
+    bench_df = pd.DataFrame({"trade_date": dates, "close": bench_closes})
+
+    held_up = [1.0 + i * 0.004 for i in range(70)]
+    new_up = [1.0 + i * 0.005 for i in range(70)]
+    bars_map = {
+        "512480": pd.DataFrame({"trade_date": dates, "close": held_up, "amount": [2e9] * 70}),
+        "588000": pd.DataFrame({"trade_date": dates, "close": new_up, "amount": [2e9] * 70}),
+    }
+    cur_pos = {
+        "512480": {
+            "shares": 30000,
+            "avg_cost": 1.05,
+            "holding_days": 10,
+            "last_buy_date": dates[-15],
+        }
+    }
+    allocs, orders = strategy.generate_targets(
+        as_of_date=dates[-1],
+        bars_by_symbol=bars_map,
+        current_positions=cur_pos,
+        total_equity=100000.0,
+        benchmark_df=bench_df,
+    )
+    alloc_map = {a.symbol: a for a in allocs}
+    assert alloc_map["512480"].final_target_weight > 0.0
+    assert alloc_map["588000"].final_target_weight == 0.0
+    assert "000300<MA20" in alloc_map["588000"].reason
+    assert not any(o.symbol == "588000" and o.side == "BUY" for o in orders)
+    assert not any(o.symbol == "512480" and o.side == "SELL" for o in orders)
+
+
+
 
 
 

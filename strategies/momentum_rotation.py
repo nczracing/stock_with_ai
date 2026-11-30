@@ -331,6 +331,7 @@ class MomentumRotationStrategy:
 
         regime = evaluate_benchmark_regime(benchmark_df, as_of_date, prepared_bench=prepared_bench)
         is_bull = bool(regime["is_bull"])
+        bench_entry_ok = True if regime["ma20"] is None else bool(regime["above_ma20"])
         bear_defensive_set = set(trading_cfg.defensive_symbols)
 
         scored_candidates: list[dict] = []
@@ -538,7 +539,11 @@ class MomentumRotationStrategy:
             and (is_bull or c["inst"].symbol in bear_defensive_set)
             and (
                 c["cur_shares"] > 0
-                or (not c["overbought_blocked"] and c["quant_score"] >= MIN_ENTRY_SHARPE_CONVICTION)
+                or (
+                    bench_entry_ok
+                    and not c["overbought_blocked"]
+                    and c["quant_score"] >= MIN_ENTRY_SHARPE_CONVICTION
+                )
             )
         ]
         eligible.sort(key=lambda x: x["quant_score"], reverse=True)
@@ -705,6 +710,9 @@ class MomentumRotationStrategy:
                     f"BIAS_20={c['bias_20']*100:.1f}%>{trading_cfg.max_bias_20_pct*100:.1f}%短期超买禁止追高"
                 )
                 filter_reason = f"{sym}({inst.name})BIAS_20={c['bias_20']*100:.1f}%超买禁追高"
+            elif c["cur_shares"] == 0 and not bench_entry_ok:
+                reason = "大盘短期走弱(000300<MA20)，暂停新开仓、保留已持强势仓位"
+                filter_reason = f"{sym}({inst.name})大盘000300<MA20暂停新开仓"
             elif c["cur_shares"] == 0 and c["quant_score"] < MIN_ENTRY_SHARPE_CONVICTION:
                 reason = (
                     f"动量信念度不足(Score={c['quant_score']:.2f}<{MIN_ENTRY_SHARPE_CONVICTION:.2f})，留存现金计息"

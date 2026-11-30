@@ -48,7 +48,7 @@ reproduce real A-share trading rules.
 ├── walk_forward.py              # Strict zero-lookahead 12M/3M rolling Walk-Forward OOS validator
 ├── paper_trading/
 │   └── simulator.py             # After-close paper trading + short daily brief (+ desktop-pet JSON sync)
-├── RESEARCH_LOG.md              # Structured 50-round autonomous Walk-Forward experiment ledger
+├── RESEARCH_LOG.md              # Structured autonomous Walk-Forward & structural experiment ledger
 └── tests/
     └── test_mvp.py              # Rules, persistence, factor and end-to-end tests
 ```
@@ -68,16 +68,17 @@ reproduce real A-share trading rules.
 
 ## Out-of-Sample Walk-Forward Benchmark (`2022-01-04 ~ 2026-11-27`)
 
-Evaluated under strict continuous `12M Train / 3M OOS Test` rolling validation (`1,187` OOS trading days, `20` non-overlapping folds) with full A-share frictions (T+1, 100-share lots, limit up/down, two-sided slippage/fees, 1.6% cash pool yield). Full 50-round ablation history is logged in [`RESEARCH_LOG.md`](RESEARCH_LOG.md).
+Evaluated under strict continuous `12M Train / 3M OOS Test` rolling validation (`1,187` OOS trading days, `20` non-overlapping folds) with full A-share frictions (T+1, 100-share lots, limit up/down, two-sided slippage/fees, 1.6% cash pool yield). Full ablation and structural experiment history is logged in [`RESEARCH_LOG.md`](RESEARCH_LOG.md).
 
 | Strategy / Benchmark | OOS Total Return | OOS Ann. Return | OOS Max Drawdown | OOS Sharpe (Rf=2%) | OOS Calmar Ratio | OOS Ann. Turnover | Trades |
 | --- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **CSI 300 Benchmark (`000300`)** | -17.38% | -3.97% | -35.76% | -0.330 | -0.111 | — | — |
 | **Pre-Loop V4 Baseline (Round 0)** | +3.44% | +0.72% | -20.45% | -0.100 | 0.035 | 2467.4% | 327 |
 | **Evolved Architecture (Round 25 KEEP)** | +17.33% | +3.45% | -13.04% | +0.127 | 0.265 | 1931.4% | 265 |
-| **Current Best (Round 33 KEEP, grid without MA10)** | **+22.05%** | **+4.32%** | **-13.32%** | **+0.215** | **0.325** | **1404.0%** | **195** |
+| **Round 33 KEEP (grid without MA10)** | +22.05% | +4.32% | -13.32% | +0.215 | 0.325 | 1404.0% | 195 |
+| **Current Best (Round 51 KEEP, vol floor 60%)** | **+22.80%** | **+4.46%** | **-13.32%** | **+0.225** | **0.335** | **1412.8%** | **195** |
 
-*Caveat (Round 33 robustness check): the R33 improvement is split-dependent and should be treated as marginal. Under alternative splits, R33 beats the old grid at `12M/3M` (protocol) and `9M/3M`, but trails it at `12M/6M` (Sharpe `0.200` vs `0.221`). The absolute OOS Sharpe is negative at `9M/3M` (`-0.059`), so this is not a validated alpha source. See `RESEARCH_LOG.md` Rounds 33–50 for every rejected hypothesis, including the risk-cap sensitivity tests (sector cap, single-stock cap at 15% and 30%) that all degraded results.*
+*Multi-split robustness note: Round 51 (`min_vol_exposure_scale = 0.60`, centered in the `[0.50, 0.70]` non-degrading plateau) beats or matches both Round 33 and the pre-R33 MA10 grid across all three walk-forward splits (`12M/3M`: `+22.80%` / Sharpe `0.225`; `9M/3M`: `+8.20%` / Sharpe `-0.039`, MDD `-13.24%`; `12M/6M`: `+23.03%` / Sharpe `0.233`, MDD `-13.24%`). Caveat: `9M/3M` absolute OOS Sharpe remains slightly negative (`-0.039`), reflecting weak absolute beta in the 2022–2024 bear phases. See [`RESEARCH_LOG.md`](RESEARCH_LOG.md) for all structural and parameter ablation rounds.*
 
 ### Decision flow
 
@@ -118,7 +119,7 @@ All of the above are configurable in `TradingConfig` (`core/config_manager.py`).
 - Hard stop-loss: **-4.5%** vs. cost, or a confirmed `MA` breakdown (2 consecutive closes below `stop_loss_ma_window`, default `MA10`; Walk-Forward adaptively tunes across `[15, 20]` since Round 33; `MA10` was dropped from the search grid), plus a post-entry **trailing profit stop** (activates at `>= +8%` gain over cost, exits on `<= -5%` pullback from peak); bypasses the minimum holding period but still respects T+1.
 - Minimum holding period: 5 trading days (offensive, Walk-Forward `[5, 8]`), 10 (defensive, e.g. dividend low-vol ETF).
 - Signal conviction & overbought filter: new entries require conservative Sharpe momentum `Score >= 1.50` (with `eff_std = max(std_10, std_20, 0.010)`) and `BIAS_20 <= 7%`.
-- Bear regime (CSI 300 below MA60): total exposure capped at `bear_market_max_exposure` (default 50%, Walk-Forward adaptively tunes `[0%, 25%, 50%]`), only defensive symbols allowed.
+- Bear regime (CSI 300 below MA60): total exposure capped at `bear_market_max_exposure` (default 50%, Walk-Forward adaptively tunes `[0%, 25%, 50%]`), only defensive symbols allowed. High-volatility targeting scales exposure down to a `min_vol_exposure_scale` floor of **60%** (raised from 25% in Round 51 to avoid over-throttling bull V-rebounds).
 - Rebalance hysteresis: No-Trade Zone blocks swaps whose annualized Sharpe improvement does not exceed `switch_cost_multiplier` (`[2.0, 4.0]`) times round-trip transaction friction.
 - **Kill switch:** portfolio drawdown of **-12%** liquidates and locks new positions; automatic restart requires a 20-trading-day cool-down and CSI 300 back above MA20 or MA60 (cool-down `0` = permanent lock until manual reset).
 

@@ -1857,6 +1857,18 @@ def test_benchmark_below_ma20_blocks_new_entries_but_keeps_held_winners() -> Non
     assert not any(o.symbol == "512480" and o.side == "SELL" for o in orders)
 
 
+def test_default_vol_exposure_floor_prevents_overthrottling() -> None:
+    cfg = AppConfig(initial_capital=100000.0)
+    assert cfg.risk.min_vol_exposure_scale == pytest.approx(0.60)
+    gateway = RiskGateway(cfg)
+    # 即使极端高波（45% 年化），默认波动率降仓下限仍保留至少 60% 风险曝险空间
+    scale, max_exp, note = gateway.compute_volatility_exposure_limit(0.45)
+    assert scale == pytest.approx(0.60)
+    assert max_exp == pytest.approx(0.60)
+    assert note is not None and "60.0%" in note
+
+
+
 
 
 

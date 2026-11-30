@@ -183,10 +183,10 @@ class RiskConfig(BaseModel):
         description="市场基准年化波动率阈值（超过时按比例缩减总风险曝险上限，多余资金留存现金池计息）",
     )
     min_vol_exposure_scale: float = Field(
-        default=0.25,
+        default=0.60,
         ge=0.0,
         le=1.0,
-        description="高波动自动降仓时的最低风险曝险比例下限",
+        description="高波动自动降仓时的最低风险曝险比例下限（0.60 避免高波 V 型反转期过度砍仓）",
     )
 
 

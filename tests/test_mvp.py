@@ -1512,7 +1512,7 @@ def test_walk_forward_windows_zero_lookahead_and_continuity(tmp_path: Path) -> N
     assert len(rep1.folds) == len(windows)
 
     # 1. 验证连续仓位无缝拼接（单组参数下，多折 OOS 应与整段 OOS 回测完全一致）
-    fixed_param = [{"switch_cost_multiplier": 2.5, "min_holding_days": 5, "target_benchmark_volatility": 0.20}]
+    fixed_param = [{"switch_cost_multiplier": 3.0, "min_holding_days": 5, "target_benchmark_volatility": 0.20}]
     wf_fixed = validator.run(
         start_date=dates[0],
         end_date=dates[-1],

@@ -177,9 +177,12 @@ def default_param_grid() -> list[dict[str, Any]]:
     於前後兩個獨立半段一致偏差），把網格由 48 組縮減為 12 組，降低逐段選參的過擬合自由度。
     Round 53：進一步把波動目標固定為 0.20、熊市倉位上限固定為 0.50（皆為系統原有默認值，
     固定後三種切分的收益 / 夏普 / 卡瑪全面不劣化），只保留 MA15 / MA20 止損窗口自適應（2 組）。
+    Round 56：換倉緩衝由 2.0x 上調至 3.0x。主評估改為 10bp 單邊滑點（Round 55 顯示 5bp
+    樂觀假設下年化換手 ~1500% 會把優勢吃掉一半）；在 10bp 下 3.0x 於三切分全面優於 2.0x，
+    且 2.5x 同屬平台、3.5x 在 9M/3M 崩壞。
     """
     grid_spec = {
-        "switch_cost_multiplier": [2.0],
+        "switch_cost_multiplier": [3.0],
         "min_holding_days": [5],
         "stop_loss_ma_window": [15, 20],
         "target_benchmark_volatility": [0.20],

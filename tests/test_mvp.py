@@ -1570,7 +1570,7 @@ def test_apply_params_to_config_isolates_stop_loss_ma_window() -> None:
     grid = default_param_grid()
     assert any(p.get("stop_loss_ma_window") == 20 for p in grid)
     # Round 52/53 有意收縮網格：僅保留 MA15 / MA20 止損窗口自適應，其餘固定為系統原默認值
-    assert {p["switch_cost_multiplier"] for p in grid} == {2.0}
+    assert {p["switch_cost_multiplier"] for p in grid} == {3.0}
     assert {p["min_holding_days"] for p in grid} == {5}
     assert {p["target_benchmark_volatility"] for p in grid} == {0.20}
     assert {p["bear_market_max_exposure"] for p in grid} == {0.50}

@@ -208,10 +208,10 @@ class TradingConfig(BaseModel):
         description="调仓死区阈值（目标仓位与当前仓位偏离超过该比例才调仓）",
     )
     switch_cost_multiplier: float = Field(
-        default=2.5,
+        default=3.0,
         ge=0.0,
         le=20.0,
-        description="换仓成本缓冲区倍数（目标预期动量优势需超过双边预估摩擦成本的 N 倍才换仓）",
+        description="换仓成本缓冲区倍数（目标预期动量优势需超过双边预估摩擦成本的 N 倍才换仓；Round 56 自 2.5 上调至 3.0，对齐 10bp 真实摩擦下的稳健性）",
     )
     switch_eval_horizon_days: int = Field(
         default=5,

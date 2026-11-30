@@ -78,11 +78,15 @@ Evaluated under strict continuous `12M Train / 3M OOS Test` rolling validation (
 | **Round 33 KEEP (grid without MA10)** | +22.05% | +4.32% | -13.32% | +0.215 | 0.325 | 1404.0% | 195 |
 | **Round 51 KEEP (vol floor 60%)** | +22.80% | +4.46% | -13.32% | +0.225 | 0.335 | 1412.8% | 195 |
 | **Round 52 KEEP (12-combo grid)** | +30.24% | +5.77% | -13.89% | +0.353 | 0.415 | 1516.8% | 209 |
-| **Current Best (Round 53 KEEP, 2-combo grid)** | **+34.42%** | **+6.48%** | **-13.82%** | **+0.416** | **0.469** | **1565.8%** | **213** |
+| **Round 53 KEEP (2-combo grid @ 5bp)** | +34.42% | +6.48% | -13.82% | +0.416 | 0.469 | 1565.8% | 213 |
+| **Current Best (Round 56 KEEP, switch 3.0x @ 5bp)** | **+34.67%** | **+6.52%** | **-13.65%** | **+0.420** | **0.478** | **1555.7%** | **211** |
+| **Same config @ 10bp slippage (primary gate)** | **+26.71%** | **+5.15%** | **-13.05%** | **+0.312** | **0.395** | **1420.6%** | **197** |
 
-*Cost sensitivity (Round 55, important): the headline numbers assume `5 bps` slippage per side. Doubling it to `10 bps` cuts the `12M/3M` result from `+34.42%` (Sharpe `0.416`) to `+21.79%` (Sharpe `0.228`), and at `20 bps` the edge disappears (Sharpe about `0`, MDD about `-21%`). Annualised turnover is about `1500%`, so friction is the main drag. Treat the `5 bps` results as a best case.*
+*Round 56 note: switch-cost buffer raised to `3.0x` (Walk-Forward grid + `TradingConfig` default). **Primary evaluation is now 10bp one-way slippage** after Round 55 showed the 5bp assumption roughly halves the edge. At 10bp, R56 beats R53 on every split (`12M/3M` `+26.71%` / Sharpe `0.312` vs `+21.79%` / `0.228`; `9M/3M` `+18.42%` / `0.146` vs `+15.09%` / `0.088`; `12M/6M` `+26.22%` / `0.304` vs `+23.31%` / `0.257`) with lower turnover. Plateau: `2.5x` similar, `3.5x` fails `9M/3M`. At legacy 5bp, R56 is nearly flat vs R53.*
 
-*Round 53 note: the grid was reduced to 2 combos (only the stop-loss MA window `[15, 20]` stays adaptive; vol target `0.20`, bear exposure `0.50`, switch cost `2.0x`, min hold `5` days are fixed at system defaults). Across the three splits: `12M/3M` `+34.42%` / Sharpe `0.416`; `9M/3M` `+27.82%` / `0.289`; `12M/6M` `+37.58%` / `0.470`, max drawdown within `-13.9%`. **Read these as an optimistic upper bound:** rounds 52–53 reused the same 2022–2026 OOS sample for selection, so selection bias accumulates; fixing bear exposure at 50% also removes the 0% insurance option, which this sample (a single major bear phase) did not punish but a harsher crash could.*
+*Cost sensitivity (Round 55): under R53, doubling slippage `5 -> 10 bps` cut `12M/3M` from `+34.42%` (Sharpe `0.416`) to `+21.79%` (Sharpe `0.228`); at `20 bps` the edge disappeared. Annualised turnover ~`1500%` makes friction the binding constraint.*
+
+*Round 53 note: the grid was reduced to 2 combos (only the stop-loss MA window `[15, 20]` stays adaptive; vol target `0.20`, bear exposure `0.50`, min hold `5` days fixed). Across the three splits at 5bp: `12M/3M` `+34.42%` / Sharpe `0.416`; `9M/3M` `+27.82%` / `0.289`; `12M/6M` `+37.58%` / `0.470`. **Read 5bp numbers as an optimistic upper bound:** rounds 52–53 reused the same 2022–2026 OOS sample for selection; fixing bear exposure at 50% also removes the 0% insurance option.*
 
 *Round 52 note: the Walk-Forward grid was shrunk from 48 to 12 combos by fixing the switch-cost buffer (`2.0x`) and minimum holding period (`5` days); across all three splits return, Sharpe and Calmar improve (`12M/3M` `+30.24%` / `0.353`; `9M/3M` `+23.90%` / `0.230`; `12M/6M` `+35.46%` / `0.440`), with max drawdown within `-13.9%`. Caveats: the gains are concentrated in the 2022–2024 weak phase (second-half returns are flat-to-slightly-lower at `12M/3M`), and the choice of fixed values used full-sample information, partly mitigated by identical direction in both independent halves. Details in `RESEARCH_LOG.md` Round 52.*
 
@@ -128,7 +132,7 @@ All of the above are configurable in `TradingConfig` (`core/config_manager.py`).
 - Minimum holding period: 5 trading days (offensive; fixed in the Walk-Forward grid since Round 52), 10 (defensive, e.g. dividend low-vol ETF).
 - Signal conviction & overbought filter: new entries require conservative Sharpe momentum `Score >= 1.50` (with `eff_std = max(std_10, std_20, 0.010)`) and `BIAS_20 <= 7%`.
 - Bear regime (CSI 300 below MA60): total exposure capped at `bear_market_max_exposure` (default 50%; the Walk-Forward grid fixes it at 50% since Round 53), only defensive symbols allowed. High-volatility targeting scales exposure down to a `min_vol_exposure_scale` floor of **60%** (raised from 25% in Round 51 to avoid over-throttling bull V-rebounds).
-- Rebalance hysteresis: No-Trade Zone blocks swaps whose annualized Sharpe improvement does not exceed `switch_cost_multiplier` times round-trip transaction friction (Walk-Forward fixes this at `2.0` since Round 52).
+- Rebalance hysteresis: No-Trade Zone blocks swaps whose annualized Sharpe improvement does not exceed `switch_cost_multiplier` times round-trip transaction friction (Walk-Forward and the system default fix this at `3.0` since Round 56).
 - **Kill switch:** portfolio drawdown of **-12%** liquidates and locks new positions; automatic restart requires a 20-trading-day cool-down and CSI 300 back above MA20 or MA60 (cool-down `0` = permanent lock until manual reset).
 
 ## Getting Started

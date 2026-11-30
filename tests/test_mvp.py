@@ -1794,6 +1794,9 @@ def test_walk_forward_report_is_readable_chinese_markdown() -> None:
     assert "换仓4x·持5日·MA15·波动22%·熊市0%" in text
     assert "盈利段：**1 / 2**" in text
     assert "熊市仓位选 0%（基本空仓）的段数：**2 / 2**" in text
+    assert "最佳段对数收益占比" in text
+    assert "剔除最佳段后其余段复利" in text
+    assert "单段依赖警告" in text
 
 
 def test_volatility_floor_shrinkage_prevents_ultra_low_vol_score_inflation() -> None:

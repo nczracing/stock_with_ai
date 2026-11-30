@@ -82,6 +82,8 @@ Evaluated under strict continuous `12M Train / 3M OOS Test` rolling validation (
 | **Current Best (Round 56 KEEP, switch 3.0x @ 5bp)** | **+34.67%** | **+6.52%** | **-13.65%** | **+0.420** | **0.478** | **1555.7%** | **211** |
 | **Same config @ 10bp slippage (primary gate)** | **+26.71%** | **+5.15%** | **-13.05%** | **+0.312** | **0.395** | **1420.6%** | **197** |
 
+*Fold concentration (Round 57, critical): about **94–101% of the log OOS return** comes from **Fold 15 alone** (`2025-07-01 ~ 2025-09-30`). Leave-one-out without that quarter: **`+1.70%` at 5bp**, **`-0.31%` at 10bp**. The walk-forward report now prints a 「单段依赖警告」 automatically. Headline totals must not be read as a stable edge.*
+
 *Round 56 note: switch-cost buffer raised to `3.0x` (Walk-Forward grid + `TradingConfig` default). **Primary evaluation is now 10bp one-way slippage** after Round 55 showed the 5bp assumption roughly halves the edge. At 10bp, R56 beats R53 on every split (`12M/3M` `+26.71%` / Sharpe `0.312` vs `+21.79%` / `0.228`; `9M/3M` `+18.42%` / `0.146` vs `+15.09%` / `0.088`; `12M/6M` `+26.22%` / `0.304` vs `+23.31%` / `0.257`) with lower turnover. Plateau: `2.5x` similar, `3.5x` fails `9M/3M`. At legacy 5bp, R56 is nearly flat vs R53.*
 
 *Cost sensitivity (Round 55): under R53, doubling slippage `5 -> 10 bps` cut `12M/3M` from `+34.42%` (Sharpe `0.416`) to `+21.79%` (Sharpe `0.228`); at `20 bps` the edge disappeared. Annualised turnover ~`1500%` makes friction the binding constraint.*

@@ -530,6 +530,42 @@ def _short_params(p: dict[str, Any]) -> str:
     )
 
 
+def _fold_concentration(folds: list[WalkForwardFoldResult]) -> dict[str, Any]:
+    """計算單段收益集中度：最佳段對數收益佔比，以及剔除最佳段後的複利結果。
+
+    用於自動警示「看起來不錯的累計收益其實只靠某一兩個季度」的脆弱性。
+    """
+    if not folds:
+        return {
+            "best_fold_id": None,
+            "best_ret": 0.0,
+            "best_log_share": 0.0,
+            "loo_best_compound": 0.0,
+            "positive_folds": 0,
+            "n_folds": 0,
+        }
+    rets = [float(f.test_total_return) for f in folds]
+    logs = [math.log1p(x) for x in rets]
+    total_log = sum(logs)
+    best_i = max(range(len(rets)), key=lambda i: rets[i])
+    share = (logs[best_i] / total_log) if abs(total_log) > 1e-12 else float("nan")
+    loo = 1.0
+    for i, v in enumerate(rets):
+        if i == best_i:
+            continue
+        loo *= 1.0 + v
+    return {
+        "best_fold_id": folds[best_i].fold_id,
+        "best_ret": rets[best_i],
+        "best_log_share": share,
+        "loo_best_compound": loo - 1.0,
+        "positive_folds": sum(1 for v in rets if v > 0),
+        "n_folds": len(folds),
+        "best_start": folds[best_i].test_start,
+        "best_end": folds[best_i].test_end,
+    }
+
+
 def format_walk_forward_summary(report: WalkForwardReport) -> str:
     """生成中文 Markdown 版滾動樣本外驗證報告（同時用於控制台展示與保存到 reports/）。"""
     bench = _nav_metrics([r["benchmark_nav"] for r in report.nav_series])
@@ -539,9 +575,22 @@ def format_walk_forward_summary(report: WalkForwardReport) -> str:
     best = max(report.folds, key=lambda f: f.test_total_return)
     worst = min(report.folds, key=lambda f: f.test_total_return)
     zero_bear = sum(1 for f in report.folds if f.best_params.get("bear_market_max_exposure") == 0.0)
+    conc = _fold_concentration(report.folds)
     total_pct = report.total_return * 100
     bench_total_pct = report.benchmark_return * 100
     mdd_gap = (report.max_drawdown - bench["mdd"]) * 100
+    conc_warn = ""
+    if conc["n_folds"] >= 3 and (
+        (isinstance(conc["best_log_share"], float) and conc["best_log_share"] >= 0.50)
+        or conc["loo_best_compound"] <= 0.02
+    ):
+        conc_warn = (
+            f"⚠️ **单段依赖警告**：第 {conc['best_fold_id']:02d} 段"
+            f"（{conc['best_start']} ~ {conc['best_end']}，{conc['best_ret'] * 100:+.2f}%）"
+            f"贡献了约 {conc['best_log_share'] * 100:.0f}% 的对数收益；"
+            f"剔除该段后其余段复利仅 {conc['loo_best_compound'] * 100:+.2f}%。"
+            "累计收益高度依赖这一段，不能外推为稳定超额。"
+        )
 
     lines: list[str] = [
         "# 滚动样本外验证报告（Walk-Forward）",
@@ -557,6 +606,7 @@ def format_walk_forward_summary(report: WalkForwardReport) -> str:
         f"策略累计 **{total_pct:+.2f}%**，同期沪深300 **{bench_total_pct:+.2f}%**，"
         f"**跑赢 {report.excess_return * 100:+.2f} 个百分点**。"
         f"最大回撤 **{report.max_drawdown * 100:.2f}%**，沪深300 为 **{bench['mdd'] * 100:.2f}%**。",
+        *( [ "", conc_warn ] if conc_warn else [] ),
         "",
         "## 二、总体成绩",
         "",
@@ -603,6 +653,8 @@ def format_walk_forward_summary(report: WalkForwardReport) -> str:
         f"- 表现最好：第 {best.fold_id:02d} 段，{best.test_total_return * 100:+.2f}%（{best.test_start} ~ {best.test_end}）。",
         f"- 表现最差：第 {worst.fold_id:02d} 段，{worst.test_total_return * 100:+.2f}%（{worst.test_start} ~ {worst.test_end}）。",
         f"- 熊市仓位选 0%（基本空仓）的段数：**{zero_bear} / {n}**。",
+        f"- 最佳段对数收益占比：**{conc['best_log_share'] * 100:.0f}%**；"
+        f"剔除最佳段后其余段复利：**{conc['loo_best_compound'] * 100:+.2f}%**。",
         "",
         "## 六、指标怎么读",
         "",
@@ -642,7 +694,19 @@ def print_walk_forward_console(report: WalkForwardReport) -> None:
     best = max(report.folds, key=lambda f: f.test_total_return)
     worst = min(report.folds, key=lambda f: f.test_total_return)
     zero_bear = sum(1 for f in report.folds if f.best_params.get("bear_market_max_exposure") == 0.0)
+    conc = _fold_concentration(report.folds)
     mdd_gap = (report.max_drawdown - bench["mdd"]) * 100
+    conc_line = ""
+    if conc["n_folds"] >= 3 and (
+        (isinstance(conc["best_log_share"], float) and conc["best_log_share"] >= 0.50)
+        or conc["loo_best_compound"] <= 0.02
+    ):
+        conc_line = (
+            f"\n[bold red]单段依赖警告[/bold red]：第 {conc['best_fold_id']:02d} 段"
+            f"（{conc['best_start']} ~ {conc['best_end']}，{conc['best_ret'] * 100:+.2f}%）"
+            f"约占对数收益 {conc['best_log_share'] * 100:.0f}%；"
+            f"剔除后其余段复利仅 {conc['loo_best_compound'] * 100:+.2f}%。"
+        )
 
     console.print(
         Panel(
@@ -659,7 +723,8 @@ def print_walk_forward_console(report: WalkForwardReport) -> None:
             f"[bold]{report.benchmark_return * 100:+.2f}%[/bold]，"
             f"跑赢 [bold]{report.excess_return * 100:+.2f}[/bold] 个百分点。\n"
             f"最大回撤 [bold]{report.max_drawdown * 100:.2f}%[/bold]，沪深300 为 {bench['mdd'] * 100:.2f}%"
-            f"（策略少亏 {mdd_gap:.2f} 个百分点）。",
+            f"（策略少亏 {mdd_gap:.2f} 个百分点）。"
+            f"{conc_line}",
             title="一句话结论",
             border_style="green",
         )
@@ -722,7 +787,9 @@ def print_walk_forward_console(report: WalkForwardReport) -> None:
             f"盈利段：[bold]{len(wins)} / {n}[/bold]；亏损段：[bold]{n - len(wins)} / {n}[/bold]\n"
             f"表现最好：第 {best.fold_id:02d} 段，{best.test_total_return * 100:+.2f}%（{best.test_start} ~ {best.test_end}）\n"
             f"表现最差：第 {worst.fold_id:02d} 段，{worst.test_total_return * 100:+.2f}%（{worst.test_start} ~ {worst.test_end}）\n"
-            f"熊市仓位选 0%（基本空仓）的段数：[bold]{zero_bear} / {n}[/bold]",
+            f"熊市仓位选 0%（基本空仓）的段数：[bold]{zero_bear} / {n}[/bold]\n"
+            f"最佳段对数收益占比：[bold]{conc['best_log_share'] * 100:.0f}%[/bold]；"
+            f"剔除最佳段后其余段复利：[bold]{conc['loo_best_compound'] * 100:+.2f}%[/bold]",
             title="速览",
             border_style="blue",
         )
